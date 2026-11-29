@@ -6,10 +6,12 @@
  *   observe_135w   135 W source, the same phone and port: the source follows
  *   event_{a,b}_1129  the 2026-11-29 soft-reset events (short ranges)
  * Each TUNE request (R row) goes through cpfix_sl_step with the latest measurement
- * (M row) and the last accepted request. Up to the first hold the replay is exactly
- * what the probe would have seen; after it the vendor would step from the held
- * value instead, by the same final_step * 20 mV, so the detector sees the same
- * steps; the measurements stay those of a source sitting in its current limit.
+ * (M row) and the last accepted request. Up to the first hold of a TUNE session the
+ * replay is exactly what the probe would have seen. After it the vendor steps from
+ * the held request: the logged step is applied to the held value, and where the
+ * logged request sat on the P7 bound (the vendor wanted more but was clamped) a
+ * +20 mV step is assumed; measurements stay the logged ones (the source sits in
+ * its own current limit, so its output does not depend on the request).
  * Prints one line per soft reset / TUNE exit with the hold state at that moment.
  */
 #include <stdlib.h>
@@ -48,7 +50,8 @@ static void replay(const char *path, int on, struct replay *o, int print)
 	FILE *f = fopen(path, "r");
 	char line[256], kind[32], a[32], b[32];
 	struct cpfix_sl s = { 0 };
-	int tune = 0, vbus = 0, ibus = 0, last = 0, mv, ma, ret, omv, oma, v;
+	int tune = 0, vbus = 0, ibus = 0, last = 0, mv, ma, ret, omv, oma, v, real_mv;
+	int sim = 0, sim_last = 0;	/* counterfactual vendor request once held */
 	unsigned int t, hold_start = 0;
 	enum cpfix_sl_mode prev = CP_SL_FREE;
 
@@ -71,6 +74,7 @@ static void replay(const char *path, int on, struct replay *o, int print)
 				       s.mode == CP_SL_HOLD ? s.hold_mv : 0,
 				       s.mode == CP_SL_HOLD ? s.plateau + CPFIX_SL_I_MARGIN_MA : 0, vbus, ibus);
 			tune = !strcmp(b, "TUNE");
+			sim = 0;
 			if (!tune)
 				cpfix_sl_reset(&s);	/* S6 outside TUNE */
 			break;
@@ -90,13 +94,30 @@ static void replay(const char *path, int on, struct replay *o, int print)
 			if (!strcmp(kind, "pd_state")) {
 				sscanf(line, "E,%u,pd_state,%d", &t, &v);
 				cpfix_sl_reset(&s);	/* new contract or detach */
+				sim = 0;
 			}
 			break;
 		case 'R':
 			sscanf(line, "R,%u,%d,%d,%d", &t, &mv, &ma, &ret);
+			real_mv = mv;
 			if (tune && mv > 5000) {
+				/* P7 bound with the default clamp_headroom_mv 400 */
+				int bound = vbus + ibus * CPFIX_R_STOCK / 1000 + 400;
+
 				o->tune_reqs++;
-				cpfix_sl_step(&s, on, mv, ma, last, vbus, ibus, t, &omv, &oma);
+				if (sim) {
+					/* counterfactual after the first hold: the vendor steps from
+					 * the request really accepted (the held one); where the logged
+					 * request sat on the P7 bound the vendor wanted more (+20) */
+					int delta = mv >= bound - 40 ? 20 : mv - last;
+
+					mv = cpfix_min(cpfix_min(sim_last + delta, bound), 11000);
+				}
+				cpfix_sl_step(&s, on, mv, ma, sim ? sim_last : last, vbus, ibus, t, &omv, &oma);
+				if (s.mode != CP_SL_FREE)
+					sim = 1;
+				if (!ret)
+					sim_last = omv;
 				if (s.mode == CP_SL_HOLD && prev != CP_SL_HOLD) {
 					hold_start = t;
 					if (o->nhold < 64)
@@ -120,7 +141,7 @@ static void replay(const char *path, int on, struct replay *o, int print)
 				}
 			}
 			if (!ret)
-				last = mv;
+				last = real_mv;
 			break;
 		}
 	}
