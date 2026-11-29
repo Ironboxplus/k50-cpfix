@@ -113,8 +113,10 @@ bits are cleared every invocation, and samples spanning more than one second
 are rejected. The diagnostic attribute `/sys/kernel/cpfix/startup` includes the
 read mask, converter bytes, both battery readings, decision and recovery count.
 
-`startup_guard=0` is the development default: observe only, leaving the previous
-cpfix features available. `startup_guard=1` with `enable=1` applies the new
+`startup_guard=0` was the development default: observe only, leaving the previous
+cpfix features available. Update 2026-11-29: the default is now 1, because a boot
+without the key in `cpfix.conf` left the guard off and TUNE ran 80 s without
+conversion (Event C in `pd-softreset.md`). `startup_guard=1` with `enable=1` applies the new
 decisions. Only SC8551 2:1 with bypass disabled is covered. Mode transitions and
 other ratios retain their existing behavior. This is not yet a released fix.
 

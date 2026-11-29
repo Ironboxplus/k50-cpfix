@@ -8,6 +8,9 @@ Target: Redmi K50 (rubens), HyperOS OS2.0.10.0.ULNCNXM, kernel `5.10.209-android
 | `mtk_charger_framework.symvers` | CRCs of the votable API, read from the `__versions` section of the vendor `pd_cp_manager.ko` (which loads on this kernel, so they match the exporting module). | - |
 | `../tests/fixtures/vendor/pd_cp_manager.ko` | `lib/modules/` of the device's `vendor_boot_b` ramdisk; `license=GPL`, `scmversion=gc3a32237c779`. | 729ba1248607b331e25430d47eb1ff9679efcfce4ca7f872c4bafca06dfc43f7 |
 | `../tests/fixtures/vendor/mtk_charger_framework.ko` | same ramdisk, same scmversion. | e5e8bb6d46e40ad739f005efa6dd87ae5847b4694a9b69a5b8bcb90666ef5973 |
+| `../tests/fixtures/vendor/mtk_pd_adapter.ko` | same ramdisk (2026-11-29 extraction of `output/cpfix/vendor_boot_b.img`), same scmversion; no srcversion in its modinfo. | 832d544cc822761533869cbe6d75c5cdb4c40367046fcb1c4e4fcefccc9acdf4 |
+| `../tests/fixtures/vendor/tcpc_class.ko` | same ramdisk, same scmversion; `srcversion=F425EFB0F08512D72606E21`, equal to the running module on 2026-11-29. | adafaac259f86faf7e21734499c8820557009e0af195c0e8aa5511fd967f8a5b |
+| `../tests/fixtures/logs/event_{a,b,c}.txt` | unmodified line ranges of the 2026-11-29 charge log (header line names the range); see `pd-softreset.md`. Scanned for MAC/serial/token patterns: 0 matches. | - |
 
 The kernel has `CONFIG_MODVERSIONS=y`, `CONFIG_MODULE_SIG` unset, `CONFIG_CFI_CLANG=y`, `CONFIG_LTO_CLANG_FULL=y`, `CONFIG_SHADOW_CALL_STACK=y`, `CONFIG_TRIM_UNUSED_KSYMS=y`, `CONFIG_KPROBES=y`, `CONFIG_MODULE_UNLOAD=y`.
 With modversions the loader compares vermagic only after the release string, so a module built from another android12-5.10 tree loads if every imported CRC matches.
