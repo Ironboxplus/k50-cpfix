@@ -20,6 +20,7 @@
 #include <linux/module.h>
 #include <linux/moduleparam.h>
 #include <linux/mutex.h>
+#include <linux/notifier.h>
 #include <linux/power_supply.h>
 #include <linux/sysfs.h>
 #include <linux/workqueue.h>
@@ -47,6 +48,9 @@ uint8_t tcpm_inquire_pd_pe_ready(struct tcpc_device *tcpc);
 bool tcpm_inquire_pd_connected(struct tcpc_device *tcpc);
 uint8_t tcpm_inquire_pd_state_curr(struct tcpc_device *tcpc);
 int tcpm_dpm_pd_hard_reset(struct tcpc_device *tcpc, const struct tcp_dpm_event_cb_data *cb_data);
+int register_tcp_dev_notifier(struct tcpc_device *tcpc, struct notifier_block *nb, uint8_t flags);
+int unregister_tcp_dev_notifier(struct tcpc_device *tcpc, struct notifier_block *nb, uint8_t flags);
+#define CPFIX_TCP_NOTIFY_ALL 0xf	/* TCP_NOTIFY_TYPE_{MODE,VBUS,USB,MISC}, as mtk_pd_adapter */
 
 /* Set once by the poll (process context); the P11c probe reads it with READ_ONCE.
  * tcpc_dev_get_by_name keeps a device reference, as for mtk_pd_adapter; never dropped. */
@@ -61,7 +65,8 @@ static struct votable *cpfix_fcc, *cpfix_fv;
 static bool cpfix_armed;		/* set only after every probe is verified */
 static bool cpfix_ready;		/* work initialised, guarded by cpfix_lock */
 static DEFINE_MUTEX(cpfix_lock);
-static struct delayed_work cpfix_work;
+static struct delayed_work cpfix_work;	/* deferrable: never wakes an idle CPU by itself */
+static bool cpfix_polling;		/* the work re-queued itself last time (display only) */
 
 /* ---- parameters ---- */
 
@@ -70,12 +75,22 @@ struct cpfix_param {
 	int min, max, zero_ok;
 };
 
+/* Run the work now (parameter change). */
 static void cpfix_kick(void)
 {
 	mutex_lock(&cpfix_lock);
 	if (cpfix_ready)
-		mod_delayed_work(system_wq, &cpfix_work, 0);
+		mod_delayed_work(system_power_efficient_wq, &cpfix_work, 0);
 	mutex_unlock(&cpfix_lock);
+}
+
+/* Run the work now unless it is already queued (tcpc notifier, may be frequent).
+ * No mutex: the caller's context is the notifier's; queue_delayed_work is IRQ-safe.
+ * cpfix_exit cancels the work again after unregistering the notifier. */
+static void cpfix_wake(void)
+{
+	if (READ_ONCE(cpfix_ready))
+		queue_delayed_work(system_power_efficient_wq, &cpfix_work, 0);
 }
 
 static int cpfix_param_set(const char *buf, const struct kernel_param *kp)
@@ -372,8 +387,13 @@ static void cpfix_work_fn(struct work_struct *work)
 		power_supply_put(psy);
 	}
 	cpfix_apply_cap();
-	cpfix_pdr_poll();
-	queue_delayed_work(system_wq, &cpfix_work, msecs_to_jiffies(CPFIX_POLL_MS));
+	/* with no charger attached nothing here needs a period: the cap vote stays,
+	 * the temperature is only used for charging votes, and a stale one (> 10 s)
+	 * already counts as hot; attach restarts this through the tcpc notifier */
+	WRITE_ONCE(cpfix_polling, cpfix_pdr_poll());
+	if (READ_ONCE(cpfix_polling))
+		queue_delayed_work(system_power_efficient_wq, &cpfix_work,
+				   msecs_to_jiffies(CPFIX_POLL_MS));
 }
 
 /* ---- /sys/kernel/cpfix ---- */
@@ -509,11 +529,11 @@ static int __init cpfix_init(void)
 	if (ret)
 		goto err_kobj;
 
-	INIT_DELAYED_WORK(&cpfix_work, cpfix_work_fn);
+	INIT_DEFERRABLE_WORK(&cpfix_work, cpfix_work_fn);
 	INIT_WORK(&cpfix_pdr_work, cpfix_pdr_work_fn);
 	mutex_lock(&cpfix_lock);
-	cpfix_ready = true;
-	queue_delayed_work(system_wq, &cpfix_work, 0);
+	WRITE_ONCE(cpfix_ready, true);
+	queue_delayed_work(system_power_efficient_wq, &cpfix_work, 0);
 	mutex_unlock(&cpfix_lock);
 
 	WRITE_ONCE(cpfix_armed, true);
@@ -534,9 +554,14 @@ static void __exit cpfix_exit(void)
 	cpfix_unregister_all();
 
 	mutex_lock(&cpfix_lock);
-	cpfix_ready = false;
+	WRITE_ONCE(cpfix_ready, false);
 	mutex_unlock(&cpfix_lock);
 	/* stop the work first so it cannot vote again after the revoke */
+	cancel_delayed_work_sync(&cpfix_work);
+	/* the work registered it and is stopped; srcu waits for a running callback */
+	if (cpfix_tcp_nb_ok)
+		unregister_tcp_dev_notifier(cpfix_tcpc, &cpfix_tcp_nb, CPFIX_TCP_NOTIFY_ALL);
+	/* a callback that saw cpfix_ready before it was cleared may have queued it */
 	cancel_delayed_work_sync(&cpfix_work);
 	/* the poll queues the hard reset; it is stopped, so this one is the last */
 	cancel_work_sync(&cpfix_pdr_work);

@@ -204,6 +204,7 @@ Rohail33/Realking_xiaomi_xaga @ 267394110efabd659eda20183a41f386fbb552c0
 
 ## 8. 未解决的风险
 
+* P11c（0.2.36）未上机；清标志在工作队列里，与厂商新置 1 之间有毫秒级窗口，窗口内新的软复位会被一并清掉（它同样已重协商）。
 * P11 未上机。需要在真实软复位时确认：日志只出现 “failed to tune PDO” 而没有
   “MTK_ADAPTER_ERROR / TUNE -> EXIT”，泵保持 0x04，下一次请求被接受。
 * 事件 B 型（软复位后充电器不再响应）P11 不能避免断开：Hard Reset 由 TCPM 发出；P11 只让
@@ -306,3 +307,64 @@ last_restore_ms sample_age_ms`。dmesg 前缀 `cpfix: pd_recovery:`。
 回退（任选，由轻到重）：`echo 0 > /sys/module/cpfix/parameters/pd_recovery`（只关后备，
 写入 cpfix.conf 可开机保持）；`sreset_limit=0` / `startup_guard=0` 分别关 P11 / 守护；
 `echo 0 > …/enable` 全部原厂行为；KSU 管理器停用模块并重启，或装回 0.2.34 zip。
+
+## 11. 0.2.36：发出的软复位、pd_soft_reset HOLD、按插入调度轮询
+
+### 11.1 2026-11-30 日志（0.2.35 装机，同一 20 W PPS 充电器，约 2.26 A / 8.7 V，两泵 0x04）
+
+* (A) 42685.6 s、42742.5 s：`[pd_set_cap_xm] type:3 mV:9074 mA:4500 ret:11` → MTK_ADAPTER_ERROR →
+  TUNE→EXIT；45 ms 后 `sink vbus 9060mV 4500mA type(0x84)`，合同已重建。
+* (B) 42840.239 请求返回 0；42840.852 “tcpc received soft reset.”；42840.885 新合同 9560 mV；
+  下一 PDM 周期 42841.4928 `PDM_SM_HOLD state = 3, pd_soft_reset=1` → TUNE→EXIT。
+* (C) 42612.09 收到软复位，7 ms 后 TCPM 自己 Hard Reset，VBUS 0 → TYPEC_ONLY（pd state 2）。
+  后备 42623.1 发硬复位（第 1 次，返回 25 = BKTOUT），PE 一直未就绪，42643 重新插拔才恢复。
+
+### 11.2 改动与为什么正确
+
+* **P11b 增加原始码 11**。`bk_event_ret_name[11] = "SReset0"`（TCP_DPM_RET_DROP_SENT_SRESET），
+  只来自 `pd_send_soft_reset+0x104`（`mov w1,#0xb` → `pd_notify_tcp_event_buf_reset`），TCPM 不重试，
+  `pd_set_cap_xm` 归入 4。和 12 一样是“本次请求被软复位打断、合同随后重协商”，(A) 中 45 ms 后合同
+  就回来了。处理与 12 完全相同（改成 REJECT、留在 TUNE、不保存这一步），共用预算。
+* **P11c** `pd_cp_manager:pdm_check_condition+0xb8`，期望 `0x340001c9`（`cbz w9`）：
+  * 二进制事实：`pdm_main_sm+0x24c` 每周期调用 `get_soft_reset_status()`，存到 pdm+0x232；
+    `pdm_check_condition+0xb4` 读它，非 0 时在**所有其他条件之前**返回 1（HOLD，可选打印
+    “pd_soft_reset=%d”），TUNE 随即 HOLD→EXIT。厂商只在 EXIT 且 sm_status=HOLD 时
+    `set_soft_reset_status(0)` + `msleep(500)`（`pdm_main_sm+0xb1c..+0xb30`），以及拔出时清标志。
+  * 动作：仅当 enable=1、sreset_limit>0、PDM 状态 = 3（TUNE）、pdm pd_type = 4、tcpc 显示
+    attach=SINK 且 pe_ready=1 且 pe_state = 34（SNK_READY）、预算允许时，把 W9 置 0。`cbz` 跳到
+    +0xf0，即厂商原有的其余检查（温度、JEITA、使能读回、input_suspend、typec_burn、电量、FCC 等），
+    这些一项都不改；任何一项成立照样 HOLD。
+  * 清标志：在工作队列里调用同一个导出函数 `set_soft_reset_status(0)`（不在 kprobe 里调用）；
+    清除完成前再次命中不再计数。P11b 刚容忍过的同一次软复位（5 s 内）引起的标志 HOLD 也不重复计数。
+  * 为什么安全：pe_state = SNK_READY 说明软复位之后已经收到新的 PS_RDY，合同就在此刻；厂商自己对
+    这个标志的反应也只是 EXIT→5 V→重新 ENTRY，并不认为源端不可信，标志本身不带别的信息。若软复位
+    后接着 Hard Reset（(C)），PE 不在 SNK_READY，P11c 不动作，照旧厂商 EXIT。
+  * kprobe 里只读 tcpc 的三个字节（三个 inquire 函数都是单条 `ldrb`），无锁、无睡眠。
+* **启动守护**：守护在 S6（状态分发前）判定，早于 TUNE 中的 `pdm_check_condition`；P11c 不改守护读的
+  任何量。P11b 对 11 与对 12 一样清 `request_failed`。`tests/startup_test.c test_events_20261130`。
+* **(C) 不在 PDM 层处理**，只记录：本连接内 TCPM 自己的硬复位和后备的硬复位，充电器都没有响应
+  （后备返回 BKTOUT）。这台充电器在这种状态下硬复位没有帮助，但也没有坏处（两泵早已关，VBUS
+  已是 0/5 V）；11-23 有一次手动硬复位有效的记录，所以后备保持不变。
+* **轮询调度**（2 s 工作）：改为 deferrable、`system_power_efficient_wq`；Type-C 口不是 SINK attach 时
+  不再自我排队，由 `register_tcp_dev_notifier`（flags 0xf，同 mtk_pd_adapter）的回调在下次插入时立即
+  唤醒，因此充电一开始就有新的温度样本。找不到 tcpc 或注册失败时照旧一直轮询。PD 恢复后备只在
+  attach=SINK 且本连接出现过 pd_type 4 时读 PE。FCC 上限投票由参数修改立即触发，不依赖周期。
+
+### 11.3 验收（未执行）
+
+部署前 `cat /sys/kernel/cpfix/version` 为 0.2.35-65fbe90…；tcpc_class srcversion 同第 10 节。
+
+1. `insmod cpfix.ko enable=0`：dmesg 中 P11c `verified 0x340001c9`；`patches` 中 P11c 命中数在
+   充电时每个 PDM 周期增长（每次 `pdm_check_condition` 都经过）；`pd_recovery` 末尾 `tcp_notifier=1`。
+2. 拔掉充电器 10 s 后 `pd_recovery` 显示 `polling=0`；插入后立即 `polling=1`，`batt_temp_age_ms` < 2000。
+3. (A) 型：dmesg 有 `ret:11` 和 “failed to tune PDO”，没有 “MTK_ADAPTER_ERROR / TUNE -> EXIT”；
+   `softreset` 的 tolerated +1，`last_pd_code=11`；泵保持 0x04。
+4. (B) 型：有 “tcpc received soft reset”，下一周期**没有** `PDM_SM_HOLD … pd_soft_reset=1`；
+   `softreset` 的 `flag_tolerated` +1、`flag_clears` +1；随后出现
+   `set_soft_reset_status:pd_soft_reset = 0`；泵保持 0x04，TUNE 继续请求。
+5. (C) 型：`flag_exits` 可增长（PE 未就绪 → 厂商 HOLD），后备行为同第 10 节。
+
+### 11.4 回退
+
+`echo 0 > /sys/module/cpfix/parameters/sreset_limit`（同时关 P11b/P11c，标志 HOLD 恢复厂商行为）；
+其余同第 10 节；或装回 0.2.35 zip。

@@ -184,6 +184,23 @@ static inline int cpfix_p11c_tolerate(int on, int limit, int flag, int pdm_state
 	return cpfix_sreset_note(h, now_ms, limit);
 }
 
+/*
+ * The 2 s poll (temperature cache, PD recovery) runs only while a charger is
+ * attached. It stops once the Type-C port reports no sink attach, but only when
+ * the tcpc notifier that restarts it on the next attach is registered; without the
+ * port or the notifier it keeps polling as before. attach < 0: not read.
+ */
+static inline int cpfix_poll_keep(int tcpc_found, int notifier_ok, int attach)
+{
+	return !tcpc_found || !notifier_ok || attach == CPFIX_TYPEC_ATTACHED_SNK;
+}
+
+/* The backstop reads the PE only while attached in a connection that had pd_type 4. */
+static inline int cpfix_pdr_watch(int attach, int apdo_seen)
+{
+	return attach == CPFIX_TYPEC_ATTACHED_SNK && apdo_seen;
+}
+
 /* S14 saw a detach: the next attach is a new connection with its own cap.
  * The time of the last hard reset is kept, so the 5 min spacing still holds. */
 static inline void cpfix_pdr_new_connection(struct cpfix_pdr *s)

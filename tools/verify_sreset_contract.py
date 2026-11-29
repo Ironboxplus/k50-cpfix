@@ -89,7 +89,8 @@ def local_call(mod, symbol, offset, target):
             for r in sec.iter_relocations():
                 if r["r_offset"] == addr:
                     t = table.get_symbol(r["r_info_sym"])
-                    assert r["r_info_type"] == 283 and t["st_shndx"] == tgt["st_shndx"] and                         t["st_value"] + r["r_addend"] == tgt["st_value"], (symbol, hex(offset))
+                    assert r["r_info_type"] == 283 and t["st_shndx"] == tgt["st_shndx"] and \
+                        t["st_value"] + r["r_addend"] == tgt["st_value"], (symbol, hex(offset))
                     print(f"ok {symbol}+{offset:#x} calls {target}")
                     return
     raise AssertionError(f"{symbol}+{offset:#x}: no relocation")
@@ -218,8 +219,7 @@ def main():
     assert branch_target(pdm, cc, 0xc0) == 0x140
     words(pdm, cc, 0xc4, [0x52800034, 0x2a1403e0])
     assert rodata_ref(pdm, cc, 0x144) == 0xcb9
-    assert ro_string(pdm, 0xcb9).endswith("PDM_SM_HOLD state = %d, pd_soft_reset=%d
-")
+    assert ro_string(pdm, 0xcb9).endswith("PDM_SM_HOLD state = %d, pd_soft_reset=%d\n")
     words(pdm, cc, 0x150, [0x52800034])
     assert branch_target(pdm, cc, 0x158) == 0xc8
     print("ok pdm_check_condition: pd_soft_reset HOLD before every other check, P11c on its CBZ")

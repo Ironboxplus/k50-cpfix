@@ -4,3 +4,5 @@
 0x636879b6	tcpm_inquire_pd_connected	tcpc_class	EXPORT_SYMBOL	
 0xdb25ed86	tcpm_inquire_pd_state_curr	tcpc_class	EXPORT_SYMBOL	
 0xd03d23f9	tcpm_dpm_pd_hard_reset	tcpc_class	EXPORT_SYMBOL	
+0xf3f379b5	register_tcp_dev_notifier	tcpc_class	EXPORT_SYMBOL	
+0xc9deb2e7	unregister_tcp_dev_notifier	tcpc_class	EXPORT_SYMBOL	

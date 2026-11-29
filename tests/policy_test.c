@@ -476,6 +476,58 @@ static void test_pdr(void)
 	}
 }
 
+/*
+ * 0.2.36 poll scheduling: the 2 s poll stops with no sink attach once the tcpc
+ * notifier is registered; the backstop reads the PE only while attached in a
+ * connection that had pd_type 4. Event B (attach stays SINK through TYPEC_ONLY)
+ * must still get its hard reset; an unplugged phone gets no periodic work.
+ */
+static void test_poll(void)
+{
+	struct cpfix_pdr s = { 0 };
+	unsigned int t, first = 0;
+	int a, polls = 0, n = 0, watch;
+
+	EQ(cpfix_poll_keep(1, 1, CPFIX_TYPEC_ATTACHED_SNK), 1, "charger attached: poll");
+	EQ(cpfix_poll_keep(1, 1, 0), 0, "unattached with notifier: stop");
+	EQ(cpfix_poll_keep(1, 1, 2), 0, "attached as source (OTG): stop");
+	EQ(cpfix_poll_keep(0, 0, -1), 1, "port not found yet: keep polling");
+	EQ(cpfix_poll_keep(1, 0, 0), 1, "notifier failed: keep polling, nothing would restart it");
+	EQ(cpfix_pdr_watch(CPFIX_TYPEC_ATTACHED_SNK, 1), 1, "attached, PPS seen: watch");
+	EQ(cpfix_pdr_watch(CPFIX_TYPEC_ATTACHED_SNK, 0), 0, "attached, no pd_type 4 yet: not watched");
+	EQ(cpfix_pdr_watch(0, 1), 0, "unattached: not watched");
+
+	/* Event B: SINK attach throughout, PE lost at 361.022 s; poll as the work does */
+	for (t = 360000; t <= 400000; t += 2000) {
+		a = CPFIX_TYPEC_ATTACHED_SNK;
+		watch = cpfix_pdr_watch(a, 1);
+		if (cpfix_pdr_step(&s, 1, 1, watch ? cpfix_pdr_link(a, t < 361022) : CP_PDR_GONE, 1, t) ==
+		    CP_PDR_HARD_RESET && !n++)
+			first = t;
+		if (!cpfix_poll_keep(1, 1, a))
+			break;
+	}
+	EQ(n, 1, "Event B still gets one hard reset");
+	EQ(first, 372000, "at the same time as with the 0.2.35 poll");
+
+	/* unplugged for 1 h: the first poll after the detach is the last */
+	for (t = 0; t < 3600000; t += 2000) {
+		polls++;
+		if (!cpfix_poll_keep(1, 1, 0))
+			break;
+	}
+	EQ(polls, 1, "no periodic work while unplugged");
+
+	/* attached but never PPS: polled (temperature), the PE never read, no action */
+	s = (struct cpfix_pdr){ 0 };
+	n = 0;
+	for (t = 0; t < 600000; t += 2000)
+		n += cpfix_pdr_step(&s, 1, 0, cpfix_pdr_watch(CPFIX_TYPEC_ATTACHED_SNK, 0) ?
+				    CP_PDR_LOST : CP_PDR_GONE, 1, t) == CP_PDR_HARD_RESET;
+	EQ(n, 0, "non-PPS charger: no hard reset");
+	EQ(s.lost, 0, "non-PPS charger: no PE-lost streak");
+}
+
 int main(void)
 {
 	test_param_table();
@@ -491,5 +543,6 @@ int main(void)
 	test_sreset();
 	test_sreset_20261130();
 	test_pdr();
+	test_poll();
 	return check_report();
 }
