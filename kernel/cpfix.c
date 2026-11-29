@@ -82,20 +82,46 @@ static void cpfix_kick(void)
 }
 
 /*
- * A power_supply change other than the battery's (charger attach first of all)
+ * A change of one of the charger supplies (cpfix_psy_wakes: attach first of all)
  * runs a stopped poll at once, so charging starts with a fresh temperature sample.
- * The chain is atomic: no mutex, queue_delayed_work is IRQ-safe and leaves a queued
- * poll at its time. cpfix_exit cancels the work again after unregistering.
+ * The chain is atomic: no property read, no mutex; queue_delayed_work is IRQ-safe.
+ * It leaves an already queued poll at its time (mod_delayed_work would run the
+ * work on every supply change while charging). cpfix_exit cancels the work again
+ * after unregistering.
  */
 static int cpfix_psy_notify(struct notifier_block *nb, unsigned long event, void *data)
 {
 	struct power_supply *psy = data;
 
-	if (psy && psy->desc && psy->desc->type == POWER_SUPPLY_TYPE_BATTERY)
+	if (!psy || !psy->desc || !cpfix_psy_wakes(psy->desc->name))
 		return NOTIFY_DONE;
 	if (READ_ONCE(cpfix_ready))
 		queue_delayed_work(system_power_efficient_wq, &cpfix_work, 0);
 	return NOTIFY_DONE;
+}
+
+static int cpfix_online_known, cpfix_online;	/* last poll, display only */
+
+/* ONLINE of the charger supplies; *known: at least one answered. Process context. */
+static int cpfix_charger_online(int *known)
+{
+	static const char *const names[CPFIX_ONLINE_PSY_N] = CPFIX_ONLINE_PSY;
+	union power_supply_propval v;
+	struct power_supply *psy;
+	int i, online = 0;
+
+	*known = 0;
+	for (i = 0; i < CPFIX_ONLINE_PSY_N; i++) {
+		psy = power_supply_get_by_name(names[i]);
+		if (!psy)
+			continue;
+		if (!power_supply_get_property(psy, POWER_SUPPLY_PROP_ONLINE, &v)) {
+			*known = 1;
+			online |= v.intval > 0;
+		}
+		power_supply_put(psy);
+	}
+	return online;
 }
 
 static struct notifier_block cpfix_psy_nb = { .notifier_call = cpfix_psy_notify };
@@ -397,10 +423,14 @@ static void cpfix_work_fn(struct work_struct *work)
 		power_supply_put(psy);
 	}
 	cpfix_apply_cap();
-	/* with no charger attached nothing here needs a period: the cap vote stays,
-	 * the temperature is only used for charging votes, and a stale one (> 10 s)
-	 * already counts as hot; attach restarts this through the power_supply notifier */
-	WRITE_ONCE(cpfix_polling, cpfix_pdr_poll());
+	cpfix_pdr_poll();
+	/* with no charger online nothing here needs a period: the cap vote stays, the
+	 * temperature is only used for charging votes and a stale one (> 10 s) already
+	 * counts as hot; the power_supply notifier restarts this on attach, and the
+	 * temperature above is then the first thing read */
+	WRITE_ONCE(cpfix_online, cpfix_charger_online(&cpfix_online_known));
+	WRITE_ONCE(cpfix_polling, cpfix_poll_keep(cpfix_online_known, cpfix_online,
+						  READ_ONCE(cpfix_psy_nb_ok)));
 	if (READ_ONCE(cpfix_polling))
 		queue_delayed_work(system_power_efficient_wq, &cpfix_work,
 				   msecs_to_jiffies(CPFIX_POLL_MS));
@@ -546,15 +576,16 @@ static int __init cpfix_init(void)
 
 	INIT_DEFERRABLE_WORK(&cpfix_work, cpfix_work_fn);
 	INIT_WORK(&cpfix_pdr_work, cpfix_pdr_work_fn);
-	mutex_lock(&cpfix_lock);
-	WRITE_ONCE(cpfix_ready, true);
-	queue_delayed_work(system_power_efficient_wq, &cpfix_work, 0);
-	mutex_unlock(&cpfix_lock);
-	/* without it the poll never stops (cpfix_poll_keep) */
+	/* before the first poll, so its stop decision can rely on being restarted;
+	 * the callback does nothing until cpfix_ready. Without it: poll always. */
 	ret = power_supply_reg_notifier(&cpfix_psy_nb);
-	cpfix_psy_nb_ok = !ret;
+	WRITE_ONCE(cpfix_psy_nb_ok, !ret);
 	if (ret)
 		pr_warn("power_supply_reg_notifier: %d, polling continuously\n", ret);
+	mutex_lock(&cpfix_lock);
+	WRITE_ONCE(cpfix_ready, true);
+	queue_delayed_work(system_power_efficient_wq, &cpfix_work, 0);	/* the init kick */
+	mutex_unlock(&cpfix_lock);
 
 	WRITE_ONCE(cpfix_armed, true);
 	pr_info("%s armed, %zu patch points, enable=%d\n", CPFIX_VERSION,

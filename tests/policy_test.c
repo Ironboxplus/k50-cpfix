@@ -478,46 +478,110 @@ static void test_pdr(void)
 }
 
 /*
- * 0.2.36 poll scheduling: the 2 s poll stops with no sink attach once the tcpc
- * notifier is registered; the backstop reads the PE only while attached in a
- * connection that had pd_type 4. Event B (attach stays SINK through TYPEC_ONLY)
- * must still get its hard reset; an unplugged phone gets no periodic work.
+ * 0.2.36 poll scheduling, as cpfix_work_fn / cpfix_psy_notify do it: the work reads
+ * the temperature first, then re-queues itself (2 s, deferrable) only while a
+ * charger supply reports ONLINE; a change of a charger supply queues it at once.
+ * The backstop reads the PE only while attached in a connection with pd_type 4.
  */
+struct sched {
+	int queued;		/* work pending */
+	unsigned int due;	/* when it runs */
+	int runs;
+	unsigned int temp_ms;	/* last temperature sample */
+	int temp_valid, thermal;
+};
+
+/* one work run at now: temperature, then the re-queue decision */
+static void sched_run(struct sched *k, unsigned int now, int known, int online, int nb_ok, int temp)
+{
+	k->runs++;
+	k->queued = 0;
+	k->thermal = k->temp_valid ? cpfix_thermal_next(k->thermal, temp, 420, 410) :
+		cpfix_thermal_initial(temp, 420);
+	k->temp_valid = 1;
+	k->temp_ms = now;
+	if (cpfix_poll_keep(known, online, nb_ok)) {
+		k->queued = 1;
+		k->due = now + 2000;
+	}
+}
+
+/* cpfix_psy_notify: queue now unless already queued */
+static void sched_notify(struct sched *k, unsigned int now, const char *name)
+{
+	if (!cpfix_psy_wakes(name) || k->queued)
+		return;
+	k->queued = 1;
+	k->due = now;
+}
+
+/* the P6 view of the thermal state at now */
+static int sched_override(const struct sched *k, unsigned int now)
+{
+	return cpfix_thermal_effective(k->thermal, cpfix_temp_fresh(k->temp_valid, now - k->temp_ms));
+}
+
 static void test_poll(void)
 {
 	struct cpfix_pdr s = { 0 };
+	struct sched k = { 0 };
 	unsigned int t, first = 0;
-	int a, polls = 0, n = 0, watch;
+	int polls = 0, n = 0, watch, online;
 
-	EQ(cpfix_poll_keep(1, 1, CPFIX_TYPEC_ATTACHED_SNK), 1, "charger attached: poll");
-	EQ(cpfix_poll_keep(1, 1, 0), 0, "unattached with notifier: stop");
-	EQ(cpfix_poll_keep(1, 1, 2), 0, "attached as source (OTG): stop");
-	EQ(cpfix_poll_keep(0, 0, -1), 1, "port not found yet: keep polling");
-	EQ(cpfix_poll_keep(1, 0, 0), 1, "notifier failed: keep polling, nothing would restart it");
-	EQ(cpfix_pdr_watch(CPFIX_TYPEC_ATTACHED_SNK, 1), 1, "attached, PPS seen: watch");
-	EQ(cpfix_pdr_watch(CPFIX_TYPEC_ATTACHED_SNK, 0), 0, "attached, no pd_type 4 yet: not watched");
-	EQ(cpfix_pdr_watch(0, 1), 0, "unattached: not watched");
+	/* the decision */
+	EQ(cpfix_poll_keep(1, 1, 1), 1, "online: re-queue");
+	EQ(cpfix_poll_keep(1, 0, 1), 0, "offline: stop");
+	EQ(cpfix_poll_keep(0, 0, 1), 1, "no supply answered: keep polling (0.2.35 behaviour)");
+	EQ(cpfix_poll_keep(1, 0, 0), 1, "notifier not registered: keep polling, nothing would restart it");
+	EQ(cpfix_psy_wakes("usb"), 1, "usb change wakes");
+	EQ(cpfix_psy_wakes("mtk_charger_type"), 1, "charger type change wakes");
+	EQ(cpfix_psy_wakes("mtk-master-charger"), 1, "charger change wakes");
+	EQ(cpfix_psy_wakes("battery"), 0, "battery change (periodic while unplugged) does not");
+	EQ(cpfix_psy_wakes("bms"), 0, "bms does not");
+	EQ(cpfix_psy_wakes(0), 0, "no name");
+	EQ(cpfix_pdr_watch(CPFIX_TYPEC_ATTACHED_SNK, 1), 1, "attached, PPS seen: PE read");
+	EQ(cpfix_pdr_watch(CPFIX_TYPEC_ATTACHED_SNK, 0), 0, "attached, no pd_type 4 yet: not read");
+	EQ(cpfix_pdr_watch(0, 1), 0, "unattached: not read");
 
-	/* Event B: SINK attach throughout, PE lost at 361.022 s; poll as the work does */
+	/* timeline: charging 0-60 s (cool battery), unplug at 60 s, 1 h unplugged with
+	 * battery updates every 30 s, plug in at 3660 s (a QC charger: no PDM) */
+	sched_run(&k, 0, 1, 1, 1, 300);			/* the init kick */
+	for (t = 1; t < 3700000; t++) {
+		online = t < 60000 || t >= 3660000;
+		if (t % 30000 == 0)
+			sched_notify(&k, t, "battery");
+		if (t == 60000 || t == 3660000)
+			sched_notify(&k, t, "usb");	/* detach / attach */
+		if (t == 3660000)
+			EQ(sched_override(&k, t), 0, "plug-in, before the first sample: stale = hot");
+		if (k.queued && t >= k.due) {
+			if (t > 61000 && t < 3660000)
+				polls++;
+			sched_run(&k, t, 1, online, 1, 300);
+			if (t == 3660000)
+				EQ(sched_override(&k, t), 1, "fresh sample at plug-in: override allowed at once");
+		}
+		if (t == 30000)
+			EQ(sched_override(&k, t), 1, "charging: fresh sample every 2 s");
+		if (t == 600000)
+			EQ(k.queued, 0, "unplugged: nothing queued");
+	}
+	EQ(polls, 0, "no work run during the hour unplugged (battery changes ignored)");
+	EQ(k.queued, 1, "charging again: re-queued");
+	EQ(k.runs, 1 + 29 + 1 + 20, "init, 29 while charging, 1 at unplug, 20 after plug-in");
+
+	/* Event B: the source stops answering, VBUS stays 5 V (TYPEC_ONLY): still online,
+	 * still attached as sink, PE lost at 361.022 s -> the backstop acts as in 0.2.35 */
 	for (t = 360000; t <= 400000; t += 2000) {
-		a = CPFIX_TYPEC_ATTACHED_SNK;
-		watch = cpfix_pdr_watch(a, 1);
-		if (cpfix_pdr_step(&s, 1, 1, watch ? cpfix_pdr_link(a, t < 361022) : CP_PDR_GONE, 1, t) ==
-		    CP_PDR_HARD_RESET && !n++)
+		watch = cpfix_pdr_watch(CPFIX_TYPEC_ATTACHED_SNK, 1);
+		if (cpfix_pdr_step(&s, 1, 1, watch ? cpfix_pdr_link(CPFIX_TYPEC_ATTACHED_SNK, t < 361022) :
+				   CP_PDR_GONE, 1, t) == CP_PDR_HARD_RESET && !n++)
 			first = t;
-		if (!cpfix_poll_keep(1, 1, a))
+		if (!cpfix_poll_keep(1, 1, 1))
 			break;
 	}
 	EQ(n, 1, "Event B still gets one hard reset");
 	EQ(first, 372000, "at the same time as with the 0.2.35 poll");
-
-	/* unplugged for 1 h: the first poll after the detach is the last */
-	for (t = 0; t < 3600000; t += 2000) {
-		polls++;
-		if (!cpfix_poll_keep(1, 1, 0))
-			break;
-	}
-	EQ(polls, 1, "no periodic work while unplugged");
 
 	/* attached but never PPS: polled (temperature), the PE never read, no action */
 	s = (struct cpfix_pdr){ 0 };

@@ -35,10 +35,10 @@ static void cpfix_pdr_work_fn(struct work_struct *work)
 }
 
 /*
- * One poll; returns 1 while the 2 s poll should go on (cpfix_poll_keep). The PE
+ * One poll of the PD recovery backstop (the work decides whether to poll again). The PE
  * is read only while attached in a connection that had pd_type 4 (cpfix_pdr_watch).
  */
-static int cpfix_pdr_poll(void)
+static void cpfix_pdr_poll(void)
 {
 	unsigned long irq, detaches, restored, not_restored;
 	bool published;
@@ -52,7 +52,7 @@ static int cpfix_pdr_poll(void)
 			if (!cp_pdr.lookup_logged)
 				pr_warn("pd_recovery: %s not found, retrying\n", CPFIX_TCPC_NAME);
 			cp_pdr.lookup_logged = true;
-			return cpfix_poll_keep(0, 0, -1);
+			return;
 		}
 		pr_info("pd_recovery: %s found\n", CPFIX_TCPC_NAME);
 	}
@@ -103,7 +103,6 @@ static int cpfix_pdr_poll(void)
 		queue_work(system_long_wq, &cpfix_pdr_work);
 	}
 	mutex_unlock(&cp_pdr_lock);
-	return cpfix_poll_keep(1, cpfix_psy_nb_ok, attach);
 }
 
 static ssize_t pd_recovery_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
@@ -116,7 +115,7 @@ static ssize_t pd_recovery_show(struct kobject *kobj, struct kobj_attribute *att
 		"on=%d tcpc=%d attach=%d pe_ready=%d pd_connected=%d pe_state=%d apdo_seen=%d "
 		"pumps_off=%d lost_ms=%ld attempts=%d hard_resets=%lu restored=%lu not_restored=%lu "
 		"pending=%d ret_valid=%d last_ret=%d last_age_ms=%ld last_restore_ms=%u sample_age_ms=%ld "
-		"polling=%d psy_notifier=%d\n",
+		"polling=%d psy_notifier=%d online=%d online_known=%d\n",
 		READ_ONCE(cp_enable) && READ_ONCE(cp_pd_recovery), cpfix_tcpc != NULL,
 		cp_pdr.attach, cp_pdr.pe_ready, cp_pdr.pd_connected, cp_pdr.pe_state,
 		cp_pdr.apdo_seen, cp_pdr.pumps_off,
@@ -125,7 +124,8 @@ static ssize_t pd_recovery_show(struct kobject *kobj, struct kobj_attribute *att
 		cp_pdr.ret_valid, cp_pdr.last_ret,
 		cp_pdr.s.have_last ? (long)(now - cp_pdr.s.last_ms) : -1L, cp_pdr.s.last_restore_ms,
 		cp_pdr.sampled ? (long)jiffies_to_msecs(jiffies - cp_pdr.stamp) : -1L,
-		READ_ONCE(cpfix_polling), cpfix_psy_nb_ok);
+		READ_ONCE(cpfix_polling), READ_ONCE(cpfix_psy_nb_ok), READ_ONCE(cpfix_online),
+		READ_ONCE(cpfix_online_known));
 	mutex_unlock(&cp_pdr_lock);
 	return n;
 }

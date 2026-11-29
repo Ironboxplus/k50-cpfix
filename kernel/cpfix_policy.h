@@ -46,6 +46,17 @@
 #define CPFIX_HVCHG_ICL_MIN 500
 #define CPFIX_HVCHG_ICL_MAX 2000
 
+static inline int cpfix_streq(const char *a, const char *b)
+{
+	if (!a || !b)
+		return 0;
+	while (*a && *a == *b) {
+		a++;
+		b++;
+	}
+	return *a == *b;
+}
+
 /*
  * P11 PD soft reset during TUNE. Values verified in the installed binaries
  * (device/pd-softreset.md): enum adapter_cap_type MTK_PD_APDO = 3, enum
@@ -186,14 +197,32 @@ static inline int cpfix_p11c_tolerate(int on, int limit, int flag, int pdm_state
 }
 
 /*
- * The 2 s poll (temperature cache, PD recovery) runs only while a charger is
- * attached. It stops once the Type-C port reports no sink attach, but only when
- * the tcpc notifier that restarts it on the next attach is registered; without the
- * port or the notifier it keeps polling as before. attach < 0: not read.
+ * The 2 s poll (temperature cache, FCC cap, PD recovery) re-queues itself only
+ * while a charger is online, PD or not (QC/HVCHG and DCP never run the PDM, but
+ * P6 and the cap still need the temperature). Online = POWER_SUPPLY_PROP_ONLINE of
+ * any of CPFIX_ONLINE_PSY (the supplies the vendor modules look up by name).
+ * known: at least one of them answered; unknown keeps polling as before, and so
+ * does a failed notifier registration (nothing would restart the poll).
  */
-static inline int cpfix_poll_keep(int tcpc_found, int notifier_ok, int attach)
+#define CPFIX_ONLINE_PSY { "usb", "mtk_charger_type", "mtk-master-charger" }
+#define CPFIX_ONLINE_PSY_N 3
+
+static inline int cpfix_poll_keep(int known, int online, int notifier_ok)
 {
-	return !tcpc_found || !notifier_ok || attach == CPFIX_TYPEC_ATTACHED_SNK;
+	return !notifier_ok || !known || online;
+}
+
+/* A change of one of those supplies (attach, detach, type) runs a stopped poll now.
+ * The battery and others are ignored: they change periodically while unplugged. */
+static inline int cpfix_psy_wakes(const char *name)
+{
+	static const char *const names[CPFIX_ONLINE_PSY_N] = CPFIX_ONLINE_PSY;
+	int i;
+
+	for (i = 0; i < CPFIX_ONLINE_PSY_N; i++)
+		if (cpfix_streq(name, names[i]))
+			return 1;
+	return 0;
 }
 
 /* The backstop reads the PE only while attached in a connection that had pd_type 4. */
@@ -394,17 +423,6 @@ static inline void cpfix_sl_step(struct cpfix_sl *s, int on, int req, int ma, in
 	s->plateau = s->peak;
 	s->hold_mv = cpfix_max(s->req0, vbus + s->gap) + CPFIX_SL_V_MARGIN_MV;
 	cpfix_sl_held(s, req, ma, vbus, ibus, out_mv, out_ma);
-}
-
-static inline int cpfix_streq(const char *a, const char *b)
-{
-	if (!a || !b)
-		return 0;
-	while (*a && *a == *b) {
-		a++;
-		b++;
-	}
-	return *a == *b;
 }
 
 static inline int cpfix_clamp(int v, int lo, int hi)

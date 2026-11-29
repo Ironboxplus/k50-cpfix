@@ -345,11 +345,14 @@ last_restore_ms sample_age_ms`。dmesg 前缀 `cpfix: pd_recovery:`。
 * **(C) 不在 PDM 层处理**，只记录：本连接内 TCPM 自己的硬复位和后备的硬复位，充电器都没有响应
   （后备返回 BKTOUT）。这台充电器在这种状态下硬复位没有帮助，但也没有坏处（两泵早已关，VBUS
   已是 0/5 V）；11-23 有一次手动硬复位有效的记录，所以后备保持不变。
-* **轮询调度**（2 s 工作）：改为 deferrable、`system_power_efficient_wq`；Type-C 口不是 SINK attach 时
-  不再自我排队，由 `power_supply_reg_notifier` 的回调（电池以外的 power_supply 变化，插入首先触发）
-  立即唤醒，因此充电一开始就有新的温度样本；回调在原子链里，只做 `queue_delayed_work`。找不到 tcpc
-  或注册失败时照旧一直轮询。PD 恢复后备只在
-  attach=SINK 且本连接出现过 pd_type 4 时读 PE。FCC 上限投票由参数修改立即触发，不依赖周期。
+* **轮询调度**（2 s 工作：温度、FCC 上限、PD 恢复后备）：deferrable、`system_power_efficient_wq`。
+  每次先读电池温度，最后读 `usb` / `mtk_charger_type` / `mtk-master-charger`（厂商模块按名字查的
+  三个 supply）的 ONLINE：任一为 1 就 2 s 后再排队，全为 0 就停止。不依赖 PDM，QC/HVCHG/DCP
+  充电时同样轮询（P6 和 FCC 上限需要温度）。`power_supply_reg_notifier` 的回调只对这三个 supply 的
+  变化 `queue_delayed_work(…, 0)`（原子链：不读属性、不加锁；已排队则不提前，避免充电时每次 supply
+  变化都多跑一次），电池等周期性变化不唤醒。模块加载时注册通知后先跑一次。三个 supply 都读不到或
+  通知注册失败时照旧一直轮询。重新插入时温度样本已超过 10 s，按“过期 = 热”不放宽，直到这一次立即
+  读到新样本。PD 恢复后备只在 attach=SINK 且本连接出现过 pd_type 4 时读 PE。
 
 ### 11.3 验收（未执行）
 
@@ -358,7 +361,9 @@ last_restore_ms sample_age_ms`。dmesg 前缀 `cpfix: pd_recovery:`。
 1. `insmod cpfix.ko enable=0`：dmesg 中 P11c `verified 0x340001c9`；`patches` 中 P11c 命中数在
    充电时每个 PDM 周期增长（每次 `pdm_check_condition` 都经过）；`pd_recovery` 末尾 `psy_notifier=1`；
    P12 `verified 0x52800061`。
-2. 拔掉充电器 10 s 后 `pd_recovery` 显示 `polling=0`；插入后立即 `polling=1`，`batt_temp_age_ms` < 2000。
+2. 拔掉充电器 10 s 后 `pd_recovery` 显示 `polling=0 online=0 online_known=1`；插入（PD 和 QC 各一次）后
+   立即 `polling=1 online=1`，`batt_temp_age_ms` < 2000。若拔掉后仍 `online=1`，说明三个 supply 中有一个
+   不反映插拔，需改名单（未上机核实）。
 3. (A) 型：dmesg 有 `ret:11` 和 “failed to tune PDO”，没有 “MTK_ADAPTER_ERROR / TUNE -> EXIT”；
    `softreset` 的 tolerated +1，`last_pd_code=11`；泵保持 0x04。
 4. (B) 型：有 “tcpc received soft reset”，下一周期**没有** `PDM_SM_HOLD … pd_soft_reset=1`；
@@ -388,6 +393,25 @@ last_restore_ms sample_age_ms`。dmesg 前缀 `cpfix: pd_recovery:`。
 | 43168.9 | 拔出 | - | - | 不变 | - |
 | 11-29 180.2 | 收到软复位，请求失败（事件 A） | ret 12 | 2253 | P11b（0.2.35 起） | 否 |
 | 11-29 359.2 | 收到软复位，385 ms 后 Hard Reset（事件 B） | ret 12 | 2267 | P11b 延后关泵；PE 丢失由后备处理 | 是 |
+
+### 11.6 全部已存日志的 TUNE 退出（`tools/exit_audit.py`，同一时间戳只计一次）
+
+日志：output/cpfix 下 klog_nofast、dmesg_cpnoup、dmesg_cpstuck、klog_now、cpfix-observe-135w-klog、
+cpfix-observe-d678ed8-klog；panic-20261129 下 klog_after_boot、klog_live、dmesg_after_boot；klog_1130。
+
+| 退出原因 | 次数 | 处理 |
+|---|---|---|
+| 拔出（pd state 0） | 6 | 厂商，正常 |
+| 请求 ret 12（收到软复位） | 3 | P11b；下一周期的标志 HOLD 由 P11c（0.2.36） |
+| 请求 ret 12，随后 TCPM Hard Reset | 3 | P11b 留在 TUNE，但 PE 丢失、下一周期关泵；之后由 PD 恢复后备 |
+| 收到软复位 + TCPM Hard Reset（其中 2 次 TUNE 退出没有打印） | 4 | PDM 层不可修（TCPM 复位 VBUS）；PD 恢复后备 |
+| 请求 ret 11（发出软复位） | 2 | P11b（0.2.36） |
+| 软复位后的 pd_soft_reset 标志 HOLD | 1 | P11c（0.2.36） |
+| taper 完成（CV，CP 阶段正常结束） | 2 | 厂商，正常 |
+| 泵已使能但不开关（HOLD cp_enable，ERRORHI，105 s 启动与 321768） | 2 | 厂商 HOLD；启动守护（0.2.35 起默认开）更早 RECOVER |
+
+klog_nofast 321631、321782 的 `pd_soft_reset=1` HOLD 都在 TCPM Hard Reset 之后（PE 未就绪），归入
+“软复位 + Hard Reset”；P11c 对这种情况按设计不动作。
 
 ## 12. 源端限流适配（P12，0.2.36，`source_limit`，默认开）
 
