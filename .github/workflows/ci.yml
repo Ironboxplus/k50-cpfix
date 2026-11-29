@@ -11,6 +11,7 @@ on:
       - "ksu/**"
       - "app/**"
       - ".github/workflows/**"
+      - "VERSION"
   workflow_dispatch:
     inputs:
       jobs:
@@ -83,8 +84,11 @@ jobs:
             echo "$j=$v" >> "$GITHUB_OUTPUT"
             echo "$j=$v"
           done
-          n=$(git rev-list --count HEAD)
-          echo "version=0.2.$n-$(git rev-parse --short=12 HEAD)" >> "$GITHUB_OUTPUT"
+          # release number from VERSION (0.2.35 is one release over several commits);
+          # the commit count stays the monotonic versionCode
+          v=$(cat VERSION)
+          echo "$v" | grep -qxE '[0-9]+\.[0-9]+\.[0-9]+' || { echo "bad VERSION '$v'"; exit 1; }
+          echo "version=$v-$(git rev-parse --short=12 HEAD)" >> "$GITHUB_OUTPUT"
 
   kernel-build:
     needs: select
@@ -127,7 +131,11 @@ jobs:
           set -eu
           llvm-readelf -p .modinfo out/cpfix.ko | tee out/modinfo.txt
           grep -q 'license=GPL$' out/modinfo.txt || { echo "license is not GPL"; exit 1; }
-          grep -qE 'depends=(.*,)?mtk_charger_framework(,.*)?$' out/modinfo.txt || { echo "depends lacks mtk_charger_framework"; exit 1; }
+          for m in mtk_charger_framework tcpc_class; do
+            grep -qE "depends=(.*,)?$m(,.*)?\$" out/modinfo.txt || { echo "depends lacks $m"; exit 1; }
+          done
+          grep -q 'softdep=pre: tcpc_class$' out/modinfo.txt || { echo "softdep on tcpc_class missing"; exit 1; }
+          grep -qE "^version=$(cat VERSION)-" out/modinfo.txt || { echo "module version is not $(cat VERSION)"; exit 1; }
           grep -q 'vermagic=.* SMP preempt mod_unload modversions aarch64' out/modinfo.txt
       - uses: actions/upload-artifact@v7
         with:
@@ -203,7 +211,22 @@ jobs:
         run: python tools/verify_patchpoints.py --bias 4 --expect-all-fail
       - name: CRC check of cpfix.ko against the running kernel
         if: ${{ !cancelled() && needs.kernel-build.result == 'success' }}
-        run: python tools/check_modversions.py out/cpfix.ko device/vmlinux-12292661.symvers device/mtk_charger_framework.symvers
+        run: python tools/check_modversions.py out/cpfix.ko device/vmlinux-12292661.symvers device/mtk_charger_framework.symvers device/tcpc_class.symvers
+      - name: tcpc_class CRCs equal the exports of the running module's fixture
+        if: ${{ !cancelled() }}
+        run: python tools/check_modversions.py --exports tests/fixtures/vendor/tcpc_class.ko device/tcpc_class.symvers
+      - name: "positive control: vendor mtk_pd_adapter.ko against the tcpc_class table"
+        if: ${{ !cancelled() }}
+        run: python tools/check_modversions.py --allow-missing tests/fixtures/vendor/mtk_pd_adapter.ko device/vmlinux-12292661.symvers device/tcpc_class.symvers
+      - name: "expect-fail: tcpc_class table with tcpm_dpm_pd_hard_reset's CRC altered"
+        if: ${{ !cancelled() }}
+        run: |
+          sed 's/^0x[0-9a-f]*	tcpm_dpm_pd_hard_reset	/0xdeadbeef	tcpm_dpm_pd_hard_reset	/' device/tcpc_class.symvers > out/tcpc_tampered.symvers
+          if cmp -s out/tcpc_tampered.symvers device/tcpc_class.symvers; then echo "tampering did not change the table"; exit 1; fi
+          if python tools/check_modversions.py --exports tests/fixtures/vendor/tcpc_class.ko out/tcpc_tampered.symvers; then
+            echo "expected a CRC mismatch"; exit 1
+          fi
+          echo "negative control: mismatch detected as expected"
       - name: "positive control: vendor pd_cp_manager.ko against the same tables"
         if: ${{ !cancelled() }}
         run: python tools/check_modversions.py --allow-missing tests/fixtures/vendor/pd_cp_manager.ko device/vmlinux-12292661.symvers device/mtk_charger_framework.symvers
@@ -220,7 +243,7 @@ jobs:
       - name: "info: cpfix.ko against the DDK's own Module.symvers"
         if: ${{ !cancelled() && hashFiles('out/ddk-native.symvers') != '' }}
         continue-on-error: true
-        run: python tools/check_modversions.py out/cpfix.ko out/ddk-native.symvers device/mtk_charger_framework.symvers
+        run: python tools/check_modversions.py out/cpfix.ko out/ddk-native.symvers device/mtk_charger_framework.symvers device/tcpc_class.symvers
 
   scripts:
     needs: select

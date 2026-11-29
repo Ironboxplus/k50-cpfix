@@ -74,6 +74,9 @@ object Params {
         Param("sreset_limit", 3, 2, 10, true, "PD 软复位后保持快充",
             "原厂收到充电器软复位即关泵、改 5 V；此项为 120 s 内第几次软复位时才按原厂退出",
             unit = "次", zeroLabel = "关（原厂行为）"),
+        Param("pd_recovery", 1, 0, 1, false, "PD 掉线后自动恢复",
+            "原厂充电器不再应答后只剩 Type-C 5 V，直到重新插拔；开 = 泵已关、PE 10 s 未就绪时发一次 Hard Reset",
+            isSwitch = true),
     )
 
     /** Shown on the settings page. */

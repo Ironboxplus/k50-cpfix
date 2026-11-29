@@ -19,6 +19,7 @@ static struct {
 	int failures, last_ret, retry_delay_ms;
 	bool request_failed;
 	unsigned long scans, recoveries;
+	unsigned long detaches;		/* S14 count, read by the PD recovery poll */
 } cp_start;
 
 static int cp_start_int(unsigned long base, unsigned int off)
@@ -222,6 +223,7 @@ static int cpfix_pre_start_detached(struct kprobe *p, struct pt_regs *r)
 		cp_start.published.valid = 0;
 		cp_start.published_apply = false;
 		cp_start.published_available = false;
+		cp_start.detaches++;
 		cpfix_sreset_forget();
 	}
 	raw_spin_unlock_irqrestore(&cp_start_lock, irq);

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 #include "check.h"
 #include "cpfix_startup.h"
+#include "cpfix_policy.h"
 
 /* Measurements at 321687.993522 in klog_nofast.txt, lines 24547-24558. */
 static struct cpfix_start_sample failing_start(void)
@@ -81,6 +82,93 @@ static void test_events_20261129(void)
 	s.bms_vbat = 4083; s.request = 8266; s.init_count = 1;
 	s.request_failed = cpfix_start_pd_failed(4, 0);
 	EQ(cpfix_start_decide(&s), CP_START_RECOVER, "Event B: failed request in INIT_VBUS");
+}
+
+/*
+ * Event B with startup_guard=1 (or 0) and the PD recovery backstop running side by
+ * side, 20 min from the TCPM hard reset at 359.598 s. PE not ready from 361.022 s;
+ * the source answers again 30 s after a DPM hard reset (2026-11-23 observation).
+ * The PDM retries INIT_VBUS once per cycle; the guard recovers each failed request
+ * with its 2/5/15 s backoff, without the guard the vendor EXIT loop repeats every
+ * 2.6 s with the pumps off. The two must not fight: the backstop acts only with
+ * both pumps off, the guard's decision does not depend on the backstop, and after
+ * PD is back the guard lets the startup continue.
+ */
+static void guard_backstop_run(int guard, unsigned int *hr_at, int *recoveries, int *after_ok)
+{
+	struct cpfix_pdr pdr = { 0 };
+	struct cpfix_start_sample s;
+	unsigned int t, t_lost = 361022, ready_at = 0, next_cycle = 360784, end = 359598 + 1200000;
+	unsigned int req_t = 0;
+	int failures = 0, failed = 0, enabled = 0, cycles_ready = 0, hard_resets = 0, pe_ready;
+	enum cpfix_start_action a;
+
+	*hr_at = 0; *recoveries = 0; *after_ok = 1;
+	for (t = 359600; t <= end; t += 100) {
+		pe_ready = t < t_lost || (ready_at && t >= ready_at);
+		if (t >= next_cycle) {			/* one PDM cycle */
+			if (!guard) {
+				enabled = 0;		/* vendor EXIT loop, pumps off */
+				next_cycle = t + 2600;
+			} else if (cycles_ready < 3) {	/* INIT_VBUS */
+				s = failing_start();
+				s.converter[0] = s.converter[1] = 0x20; s.vbus = 5227;
+				s.request = 8266; s.request_failed = failed;
+				a = cpfix_start_decide(&s);
+				if (a == CP_START_RECOVER) {
+					++*recoveries;
+					next_cycle = t + cpfix_start_backoff_ms(&failures);
+					if (ready_at && req_t >= ready_at)
+						*after_ok = 0;	/* a request to a working source recovered */
+				} else {
+					next_cycle = t + 350;
+				}
+				failed = !pe_ready;	/* this cycle's request */
+				req_t = t;
+				cycles_ready = pe_ready ? cycles_ready + 1 : 0;
+				enabled = 0;
+			} else {			/* TUNE, both pumps switching */
+				s = event_a_after_sreset();
+				if (cpfix_start_decide(&s) != CP_START_KEEP)
+					*after_ok = 0;
+				enabled = 3;
+				next_cycle = t + 1000;
+			}
+		}
+		if (t % 2000 == 0 &&
+		    cpfix_pdr_step(&pdr, 1, 1, cpfix_pdr_link(CPFIX_TYPEC_ATTACHED_SNK, pe_ready),
+				   enabled == 0, t) == CP_PDR_HARD_RESET) {
+			EQ(enabled, 0, "guard %d: hard reset only with both pumps off", guard);
+			if (!hard_resets++)
+				*hr_at = t;
+			ready_at = t + 30000;
+			failed = 1;		/* the request blocked behind the hard reset fails */
+		}
+	}
+	EQ(hard_resets, 1, "guard %d: one hard reset in 20 min", guard);
+	EQ(pdr.restored, 1, "guard %d: PE ready again", guard);
+	EQ(failures <= CP_START_BACKOFF_STAGES, 1, "guard %d: backoff bounded", guard);
+	if (guard)
+		EQ(enabled, 3, "guard 1: charge pump running again after recovery");
+	/* a later soft reset during TUNE: PE not ready for 4 s, pumps on: no hard reset */
+	for (t = end; t < end + 4000; t += 2000)
+		EQ(cpfix_pdr_step(&pdr, 1, 1, CP_PDR_LOST, enabled == 0, t), CP_PDR_NONE,
+		   "guard %d: soft reset in TUNE is P11's, not the backstop's", guard);
+}
+
+static void test_guard_backstop(void)
+{
+	unsigned int hr1, hr0;
+	int rec1, rec0, ok1, ok0;
+
+	guard_backstop_run(1, &hr1, &rec1, &ok1);
+	guard_backstop_run(0, &hr0, &rec0, &ok0);
+	EQ(hr1 >= 361022 + CPFIX_PDR_LOST_MS && hr1 <= 361022 + CPFIX_PDR_LOST_MS + 4000, 1,
+	   "backstop 10-14 s after TYPEC_ONLY (%u)", hr1);
+	EQ(hr1, hr0, "the guard does not delay or advance the backstop");
+	LE(1, rec1, "the guard recovered the failed INIT_VBUS requests");
+	EQ(rec0, 0, "no guard, no recoveries");
+	EQ(ok1, 1, "after PD is back the guard neither recovers nor stops TUNE");
 }
 
 int main(void)
@@ -183,5 +271,6 @@ int main(void)
 		   i, "comparison operands reach the intended vendor branch %d", i);
 	}
 	test_events_20261129();
+	test_guard_backstop();
 	return check_report();
 }

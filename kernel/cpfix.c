@@ -5,7 +5,8 @@
  * Each patch point (patchpoints.def) is a kprobe on a verified instruction of
  * the running pd_cp_manager / mtk_charger_framework. The pre_handler rewrites
  * a register before the original instruction executes. Nothing is written to
- * module text by hand; unloading cpfix removes every probe.
+ * module text by hand; unloading cpfix removes every probe. The PD recovery
+ * backstop (cpfix_pdr.h) calls tcpc_class from process context only.
  */
 #define pr_fmt(fmt) "cpfix: " fmt
 
@@ -261,6 +262,7 @@ static int cpfix_pre_p10(struct kprobe *p, struct pt_regs *regs)
 static void cpfix_sreset_forget(void);
 #include "cpfix_startup_hooks.h"
 #include "cpfix_sreset_hooks.h"
+#include "cpfix_pdr.h"
 
 static struct cpfix_point cpfix_points[] = {
 #define PP(pid, mod, sym, off, insn, fn)                                      \
@@ -354,6 +356,7 @@ static void cpfix_work_fn(struct work_struct *work)
 		power_supply_put(psy);
 	}
 	cpfix_apply_cap();
+	cpfix_pdr_poll();
 	queue_delayed_work(system_wq, &cpfix_work, msecs_to_jiffies(CPFIX_POLL_MS));
 }
 
@@ -438,6 +441,7 @@ static struct kobj_attribute cpfix_attr_fv_effective = __ATTR_RO(fv_effective);
 static struct kobj_attribute cpfix_attr_version = __ATTR_RO(version);
 static struct kobj_attribute cpfix_attr_startup = __ATTR_RO(startup);
 static struct kobj_attribute cpfix_attr_softreset = __ATTR_RO(softreset);
+static struct kobj_attribute cpfix_attr_pd_recovery = __ATTR_RO(pd_recovery);
 
 static struct attribute *cpfix_attrs[] = {
 	&cpfix_attr_patches.attr,
@@ -450,6 +454,7 @@ static struct attribute *cpfix_attrs[] = {
 	&cpfix_attr_version.attr,
 	&cpfix_attr_startup.attr,
 	&cpfix_attr_softreset.attr,
+	&cpfix_attr_pd_recovery.attr,
 	NULL,
 };
 
@@ -488,6 +493,7 @@ static int __init cpfix_init(void)
 		goto err_kobj;
 
 	INIT_DELAYED_WORK(&cpfix_work, cpfix_work_fn);
+	INIT_WORK(&cpfix_pdr_work, cpfix_pdr_work_fn);
 	mutex_lock(&cpfix_lock);
 	cpfix_ready = true;
 	queue_delayed_work(system_wq, &cpfix_work, 0);
@@ -515,6 +521,8 @@ static void __exit cpfix_exit(void)
 	mutex_unlock(&cpfix_lock);
 	/* stop the work first so it cannot vote again after the revoke */
 	cancel_delayed_work_sync(&cpfix_work);
+	/* the poll queues the hard reset; it is stopped, so this one is the last */
+	cancel_work_sync(&cpfix_pdr_work);
 	if (cpfix_cap_applied)
 		vote(cpfix_fcc, CPFIX_USER_VOTER, false, 0);
 
@@ -530,3 +538,5 @@ MODULE_DESCRIPTION("K50 charge-pump cycle-count throttle fix (kprobes on vendor 
 MODULE_AUTHOR("ironbox");
 MODULE_LICENSE("GPL");
 MODULE_VERSION(CPFIX_VERSION);
+/* the PD recovery backstop imports tcpc_class; insmod needs it loaded, modprobe orders it */
+MODULE_SOFTDEP("pre: tcpc_class");

@@ -1,0 +1,6 @@
+0xb81d8997	tcpc_dev_get_by_name	tcpc_class	EXPORT_SYMBOL	
+0x08e9f4e2	tcpm_inquire_typec_attach_state	tcpc_class	EXPORT_SYMBOL	
+0xca1b1bc1	tcpm_inquire_pd_pe_ready	tcpc_class	EXPORT_SYMBOL	
+0x636879b6	tcpm_inquire_pd_connected	tcpc_class	EXPORT_SYMBOL	
+0xdb25ed86	tcpm_inquire_pd_state_curr	tcpc_class	EXPORT_SYMBOL	
+0xd03d23f9	tcpm_dpm_pd_hard_reset	tcpc_class	EXPORT_SYMBOL	

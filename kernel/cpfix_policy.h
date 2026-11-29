@@ -28,7 +28,8 @@
 	X(fv_drop_max_mv, 0, 0, 100, 0)                \
 	X(fv_ceiling_mv, 4440, 4000, 4440, 0)          \
 	X(hvchg_icl_ma, 2000, 500, 2000, 0)            \
-	X(sreset_limit, 3, 2, 10, 1)
+	X(sreset_limit, 3, 2, 10, 1)                   \
+	X(pd_recovery, 1, 0, 1, 0)
 
 #define CPFIX_TEMP_MAX_AGE_MS 10000	/* older battery temperature counts as hot */
 #define CPFIX_BAND_MIN_GAP 10		/* batt_temp_lo <= batt_temp_hi - 10 (0.1 degC) */
@@ -104,6 +105,86 @@ static inline int cpfix_p11_tolerate(int on, int limit, int adapter_ret,
 	    c->code != CPFIX_DPM_RET_DROP_RECV_SRESET)
 		return 0;
 	return cpfix_sreset_note(h, now_ms, limit);
+}
+
+/*
+ * PD recovery backstop (device/pd-softreset.md section 9). After Event B the
+ * source no longer answers, TCPM reports TYPEC_ONLY_SNK and the policy engine
+ * stays not ready until replug. A DPM Hard Reset, the request `echo 5 > pd_test`
+ * makes, restarted PD on this charger. Values verified in tcpc_class:
+ * typec_attach_name[1] = "SINK" (TYPEC_ATTACHED_SNK); pe_ready is the byte
+ * tcpm_check_pd_attached turns into TCPM_ERROR_PE_NOT_READY (-19).
+ */
+#define CPFIX_TYPEC_ATTACHED_SNK 1
+#define CPFIX_PDR_LOST_MS 10000U	/* PE not ready this long before acting */
+#define CPFIX_PDR_WINDOW_MS 60000U	/* PE ready again within this: restored */
+#define CPFIX_PDR_GAP_MS 300000U	/* between two hard resets, kept across detach */
+#define CPFIX_PDR_CAP 3			/* per connection at CPFIX_PDR_GAP_MS ... */
+#define CPFIX_PDR_SLOW_GAP_MS 1800000U	/* ... then one per 30 min */
+
+enum cpfix_pdr_link { CP_PDR_GONE, CP_PDR_READY, CP_PDR_LOST };
+enum cpfix_pdr_action { CP_PDR_NONE, CP_PDR_HARD_RESET };
+
+struct cpfix_pdr {
+	int lost, pending, attempts, have_last;
+	unsigned int lost_since, pending_since, last_ms;	/* ms, wrapping */
+	unsigned int last_restore_ms;	/* hard reset to PE ready, last success */
+	unsigned long hard_resets, restored, not_restored;
+};
+
+static inline enum cpfix_pdr_link cpfix_pdr_link(int attach, int pe_ready)
+{
+	if (attach != CPFIX_TYPEC_ATTACHED_SNK)
+		return CP_PDR_GONE;
+	return pe_ready ? CP_PDR_READY : CP_PDR_LOST;
+}
+
+/* S14 saw a detach: the next attach is a new connection with its own cap.
+ * The time of the last hard reset is kept, so the 5 min spacing still holds. */
+static inline void cpfix_pdr_new_connection(struct cpfix_pdr *s)
+{
+	s->lost = 0;
+	s->pending = 0;
+	s->attempts = 0;
+}
+
+/*
+ * One poll. on = enable && pd_recovery; apdo_seen: the PDM saw pd_type 4 in this
+ * connection; pumps_off: the latest PDM sample had both pumps disabled.
+ */
+static inline enum cpfix_pdr_action
+cpfix_pdr_step(struct cpfix_pdr *s, int on, int apdo_seen, enum cpfix_pdr_link link,
+	       int pumps_off, unsigned int now_ms)
+{
+	if (s->pending && link == CP_PDR_READY) {
+		s->pending = 0;
+		s->restored++;
+		s->last_restore_ms = now_ms - s->pending_since;
+	} else if (s->pending && now_ms - s->pending_since >= CPFIX_PDR_WINDOW_MS) {
+		s->pending = 0;
+		s->not_restored++;
+	}
+	if (link != CP_PDR_LOST) {
+		s->lost = 0;
+		return CP_PDR_NONE;
+	}
+	if (!s->lost) {
+		s->lost = 1;
+		s->lost_since = now_ms;
+	}
+	if (!on || !apdo_seen || !pumps_off || s->pending ||
+	    now_ms - s->lost_since < CPFIX_PDR_LOST_MS)
+		return CP_PDR_NONE;
+	if (s->have_last && now_ms - s->last_ms <
+	    (s->attempts < CPFIX_PDR_CAP ? CPFIX_PDR_GAP_MS : CPFIX_PDR_SLOW_GAP_MS))
+		return CP_PDR_NONE;
+	s->attempts++;
+	s->have_last = 1;
+	s->last_ms = now_ms;
+	s->pending = 1;
+	s->pending_since = now_ms;
+	s->hard_resets++;
+	return CP_PDR_HARD_RESET;
 }
 
 static inline int cpfix_streq(const char *a, const char *b)

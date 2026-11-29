@@ -35,6 +35,7 @@ static void test_param_table(void)
 		{ "fv_ceiling_mv", 4440, 4000, 4440, 0 },
 		{ "hvchg_icl_ma", 2000, 500, 2000, 0 },
 		{ "sreset_limit", 3, 2, 10, 1 },
+		{ "pd_recovery", 1, 0, 1, 0 },		/* emergency off-switch only */
 	};
 	unsigned int i, j, n = sizeof(params) / sizeof(params[0]);
 
@@ -298,6 +299,103 @@ static void test_sreset(void)
 	EQ(h.n, 0, "negative controls recorded nothing");
 }
 
+/* Poll the backstop every 2 s from t0 to t1 with fixed inputs; returns the number
+ * of hard resets and the time of the first one in *first (0 if none). */
+static int pdr_run(struct cpfix_pdr *s, int on, int apdo, enum cpfix_pdr_link link, int pumps_off,
+		   unsigned int t0, unsigned int t1, unsigned int *first)
+{
+	unsigned int t;
+	int n = 0;
+
+	if (first)
+		*first = 0;
+	for (t = t0; t - t0 <= t1 - t0; t += 2000)
+		if (cpfix_pdr_step(s, on, apdo, link, pumps_off, t) == CP_PDR_HARD_RESET) {
+			if (first && !n)
+				*first = t;
+			n++;
+		}
+	return n;
+}
+
+/*
+ * PD recovery backstop. Event B (tests/fixtures/logs/event_b.txt): "pd state = 2"
+ * (TYPEC_ONLY_SNK) at 361.022631, both pumps disabled at 359.231, pd_type 4 earlier
+ * in the connection; the source never answered again until replug.
+ */
+static void test_pdr(void)
+{
+	struct cpfix_pdr s = { 0 };
+	unsigned int first, t, last, gaps_ok = 1;
+	int n, i;
+
+	EQ(cpfix_pdr_link(CPFIX_TYPEC_ATTACHED_SNK, 0), CP_PDR_LOST, "attached sink, PE not ready");
+	EQ(cpfix_pdr_link(CPFIX_TYPEC_ATTACHED_SNK, 1), CP_PDR_READY, "PE ready");
+	EQ(cpfix_pdr_link(0, 0), CP_PDR_GONE, "unattached");
+	EQ(cpfix_pdr_link(2, 0), CP_PDR_GONE, "attached as source");
+
+	/* Event B: first hard reset 10 s after the poll that first saw PE not ready */
+	n = pdr_run(&s, 1, 1, CP_PDR_LOST, 1, 362000, 372000, &first);
+	EQ(n, 1, "Event B: one hard reset");
+	EQ(first, 372000, "Event B: after 10 s of PE not ready");
+	/* PE ready again 30 s later (2026-11-23 manual pd_test=5 on this charger) */
+	pdr_run(&s, 1, 1, CP_PDR_LOST, 1, 374000, 400000, 0);
+	EQ(cpfix_pdr_step(&s, 1, 1, CP_PDR_READY, 0, 402000), CP_PDR_NONE, "restored");
+	EQ(s.restored, 1, "restoration counted");
+	EQ(s.last_restore_ms, 30000, "hard reset to PE ready");
+	EQ(s.pending, 0, "nothing pending");
+	EQ(pdr_run(&s, 1, 1, CP_PDR_READY, 0, 404000, 7600000, 0), 0, "healthy PD: no action for 2 h");
+
+	/* persistence: 9.99 s of PE not ready is not enough; a ready sample restarts it */
+	s = (struct cpfix_pdr){ 0 };
+	EQ(pdr_run(&s, 1, 1, CP_PDR_LOST, 1, 1000, 9000, 0), 0, "8 s: wait");
+	EQ(cpfix_pdr_step(&s, 1, 1, CP_PDR_READY, 1, 10999), CP_PDR_NONE, "ready in between");
+	EQ(pdr_run(&s, 1, 1, CP_PDR_LOST, 1, 12000, 20000, 0), 0, "streak restarted");
+	EQ(cpfix_pdr_step(&s, 1, 1, CP_PDR_LOST, 1, 22000), CP_PDR_HARD_RESET, "10 s after restart");
+
+	/* the source never answers: 3 per connection 5 min apart, then 1 per 30 min */
+	s = (struct cpfix_pdr){ 0 };
+	n = 0; last = 0;
+	for (t = 0; t <= 3 * 3600000U; t += 2000)
+		if (cpfix_pdr_step(&s, 1, 1, CP_PDR_LOST, 1, t) == CP_PDR_HARD_RESET) {
+			if (n && t - last < (n < CPFIX_PDR_CAP ? CPFIX_PDR_GAP_MS : CPFIX_PDR_SLOW_GAP_MS))
+				gaps_ok = 0;
+			if (n == 2)
+				EQ(t, 10000 + 2 * CPFIX_PDR_GAP_MS, "3rd attempt");
+			if (n == 3)
+				EQ(t, 10000 + 2 * CPFIX_PDR_GAP_MS + CPFIX_PDR_SLOW_GAP_MS, "4th after 30 min");
+			last = t;
+			n++;
+		}
+	EQ(gaps_ok, 1, "spacing never shorter than 5 min, 30 min after the cap");
+	EQ(n, 3 + (3 * 3600000 - 10000 - 2 * 300000) / 1800000, "3 h: 3 fast + slow ones, never stops");
+	EQ(s.not_restored, (unsigned long)n, "every attempt timed out after 60 s");
+	EQ(s.restored, 0, "none restored");
+
+	/* a new connection gets 3 again, but the 5 min spacing survives the detach */
+	cpfix_pdr_new_connection(&s);
+	EQ(s.attempts, 0, "attempts reset on detach");
+	EQ(s.lost, 0, "streak reset on detach");
+	EQ(pdr_run(&s, 1, 1, CP_PDR_LOST, 1, last + 12000, last + CPFIX_PDR_GAP_MS - 2000, 0), 0,
+	   "spacing kept across detach");
+	EQ(cpfix_pdr_step(&s, 1, 1, CP_PDR_LOST, 1, last + CPFIX_PDR_GAP_MS), CP_PDR_HARD_RESET,
+	   "5 min after the last one");
+
+	/* jiffies_to_msecs wraps */
+	s = (struct cpfix_pdr){ 0 };
+	n = pdr_run(&s, 1, 1, CP_PDR_LOST, 1, 0xffffd000U, 0x00004000U, &first);
+	EQ(n, 1, "across the wrap: one");
+	EQ(first, 0xffffd000U + CPFIX_PDR_LOST_MS, "across the wrap: after 10 s");
+
+	/* negative controls over 2 h: nothing */
+	for (i = 0; i < 5; i++) {
+		s = (struct cpfix_pdr){ 0 };
+		n = pdr_run(&s, i != 0, i != 1, i == 3 ? CP_PDR_GONE : i == 4 ? CP_PDR_READY : CP_PDR_LOST,
+			    i != 2, 0, 7200000, 0);
+		EQ(n, 0, "negative control %d (0 off, 1 no PPS this connection, 2 pumps on, 3 unattached, 4 ready)", i);
+	}
+}
+
 int main(void)
 {
 	test_param_table();
@@ -311,5 +409,6 @@ int main(void)
 	test_clamp_r();
 	test_hvchg_icl();
 	test_sreset();
+	test_pdr();
 	return check_report();
 }

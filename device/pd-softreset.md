@@ -169,9 +169,7 @@ Rohail33/Realking_xiaomi_xaga @ 267394110efabd659eda20183a41f386fbb552c0
   3. 因 “failed to tune VBUS” 进入 EXIT 时没有设置 `sm_status`，EXIT 既不结束也不回 ENTRY，
      每 2.6 s 重复关泵和 5 V 请求，直到重新插拔（日志 429–630 s）。
   这些不影响安全（源端不跟随），但白白占用约 70 s，并让守护反复 RECOVER。
-* 建议（未实现）：在 PE 报告 TYPEC_ONLY_SNK、而本次连接曾是 PPS 时，由 cpfix 在进程上下文
-  调用 TCPM 的 Error Recovery（等同一次软件重插）。这是“重新连接”而不是“不断开”，需要用户
-  决定；属于新的对外动作，必须先在台架上确认对该充电器有效。
+* 0.2.35 起由 PD 恢复后备处理（第 9 节）。上面三个 PDM 缺陷不另打补丁，理由见 9.4。
 
 ### 源端不跟随时停止升压（只分析）
 
@@ -198,7 +196,10 @@ Rohail33/Realking_xiaomi_xaga @ 267394110efabd659eda20183a41f386fbb552c0
   6 节依赖的日志事实（负对照 `--expect-code 13`）。
 * `tools/verify_patchpoints.py`（P11a/P11b 自动加入，+4 偏移负对照）、
   `tools/verify_sreset_contract.py`。
-* App：`ParamsTest` 与内核参数表 17 项完全一致；`ParseTest` 检查 `startup_guard=0`
+* `tests/policy_test.c` `test_pdr`、`tests/startup_test.c` `test_guard_backstop`：见 9.5。
+* `tools/check_modversions.py --exports`：`device/tcpc_class.symvers` 与 tcpc_class 夹具导出一致
+  （负对照：改 hard_reset 的 CRC 必须失败）；mtk_pd_adapter 夹具对同一表正对照。
+* App：`ParamsTest` 与内核参数表 18 项完全一致；`ParseTest` 检查 `startup_guard=0`
   在保存其他参数后保留。
 
 ## 8. 未解决的风险
@@ -209,5 +210,99 @@ Rohail33/Realking_xiaomi_xaga @ 267394110efabd659eda20183a41f386fbb552c0
   关泵推迟到下一周期（≤ 约 1 s 内由请求失败或守护处理）。
 * `startup_guard=1` 作为默认值重新引入了用户此前遇到的“正常充电也被切断”的风险，原因
   尚未查明（第 5 节）。
+* PD 恢复后备未上机。硬复位对 TYPEC_ONLY 有效只有 11-23 一次手动证据；硬复位期间源端按规范
+  可能短暂掉到 vSafe0V。若充电器从插入起 PD 就没建立（klog_live 中 359848、369557、378736 三次
+  插入均 0.6 s 后 Hard Reset → TYPE-C only，最长 46 min），后备按设计不动作。
+* PDM 停止调度（sm_status=2）而最后一个 S6 样本显示泵开时，后备不动作（偏保守）。
 * P11a 依赖 `mtk_pd_adapter` 在 cpfix 之前加载（modules.load 中第 128/295 行，早于
   pd_cp_manager）；若未加载，cpfix 整体拒绝加载（全有或全无）。
+
+## 9. PE 卡住后备恢复（0.2.35，`pd_recovery`，默认开）
+
+### 9.1 依据
+
+* 事件 B 之后 TCPM 报 `pd state = 2`，`tcpm_inquire_pd_source_cap` 一直返回 -19；-19 来自
+  `tcpm_check_pd_attached`：已连接为 sink、`pd_prev_connected=1`、`pe_ready`（tcpc+0x28cd）为 0。
+  `pd_core` 的 hard reset 处理把 `pe_ready`、`pd_connected` 清 0，只有新合同才置回。
+* 2026-11-23 同一充电器、同一特征（软复位→硬复位→pe_ready=no，请求 25/-16）时，手动
+  `echo 5 > pd_test` 约 30 s 后 PD 恢复、重新进入 TUNE。`pd_test` 5 在 tcpc_store_property 中
+  （跳转表 .rodata+0x3a2c → +0x26ec）就是事件 39（hard_reset）、3500 ms、
+  `tcpm_put_tcp_dpm_event_bk`，与 `tcpm_dpm_pd_hard_reset(tcpc, NULL)` 完全相同；
+  厂商 `mtk_pd_adapter:pd_send_hardreset` 也是先判 attach==1 再这样调用。
+* 反例（不触发的理由）：11-22 联想 A 口头 PD 从未建立，pd_test=5 无效；11-18 在合同正常时
+  手动硬复位反而掉到 5 V。所以只在“本次连接有过 PPS 合同、现在丢失”时动作。
+
+### 9.2 设计
+
+* 每 2 s 的 cpfix 轮询（system_wq，进程上下文）读 `tcpm_inquire_typec_attach_state` 与
+  `tcpm_inquire_pd_pe_ready`：attach=1（SINK）且 pe_ready=0 记为 LOST。
+* 触发条件全部满足：`enable=1 && pd_recovery=1`；本次连接 S6 样本出现过 pd_type 4；最近一次
+  S6 样本两泵都未使能；LOST 连续 ≥10 s；没有正在等待结果的硬复位；距上次硬复位 ≥5 min
+  （本连接前 3 次），之后 ≥30 min（不会永久停用）。
+* 动作：`queue_work(system_long_wq)` 里调用 `tcpm_dpm_pd_hard_reset(tcpc, NULL)`（阻塞 ≤3.5 s，
+  不在 kprobe 里）。60 s 内 pe_ready 回到 1 记 restored，否则 not_restored。
+* 连接边界：S14（PDM 真正拔出才走的路径）计数 `cp_start.detaches`，轮询看到变化即清
+  本连接次数与“见过 PPS”；上次硬复位时间不清，5 min 间隔跨拔插保持。
+* 第二级动作 `tcpm_dpm_pd_error_recovery` 不使用：它是 Type-C 级断开（撤 Rd，源端关 VBUS，
+  等同拔插，触发 PDM/cpfix 的拔出路径），没有本机证据，而且比硬复位断电更彻底。硬复位失败时
+  按上述节奏重试。
+* 导入（全部 `[tcpc_class]` EXPORT_SYMBOL，`device/tcpc_class.symvers`）：
+  tcpc_dev_get_by_name 0xb81d8997、tcpm_inquire_typec_attach_state 0x08e9f4e2、
+  tcpm_inquire_pd_pe_ready 0xca1b1bc1、tcpm_inquire_pd_state_curr 0xdb25ed86、
+  tcpm_dpm_pd_hard_reset 0xd03d23f9 —— 这 5 个与装机 mtk_pd_adapter 的 __versions 相同；
+  tcpm_inquire_pd_connected 0x636879b6 已在运行内核上核对。`depends=` 增加 tcpc_class，
+  另有 `softdep=pre: tcpc_class`。`tcpc_dev_get_by_name` 取得的设备引用与 mtk_pd_adapter 一样
+  不释放。
+* `tcpm_inquire_pd_state_curr` 返回 `pd_port->pe_state_curr`（tcpc+0x28be，pd_port 在 tcpc+0x2880），
+  取值 0–149，名字是 tcpc_class 的 `pe_state_name[]`：28 SNK_START、29 SNK_DISC、30 SNK_WAIT_CAP、
+  32 SNK_SEL_CAP、33 SNK_TRANS_SINK、34 SNK_READY、35 SNK_HRESET、36 SNK_TRANS_DFT、
+  140 ERR_RECOVERY、148 IDLE1、149 IDLE2。只用于显示和日志，不参与判断。
+
+### 9.3 状态
+
+`/sys/kernel/cpfix/pd_recovery` 一行：`on tcpc attach pe_ready pd_connected pe_state apdo_seen
+pumps_off lost_ms attempts hard_resets restored not_restored pending ret_valid last_ret last_age_ms
+last_restore_ms sample_age_ms`。dmesg 前缀 `cpfix: pd_recovery:`。
+
+### 9.4 与启动守护、PDM 缺陷的关系
+
+* 守护（startup_guard=1）在 INIT_VBUS 第一次请求失败后就 RECOVER → 厂商 HOLD；EXIT 在
+  sm_status=1 时重读源能力回到 ENTRY（pdm_main_sm+0xb08 起），ENTRY 清 init_count 并重算
+  sm_status（+0x720）。所以缺陷 2（盲目升压 40 次）每轮只发 1 次请求，缺陷 3（init_count≥40
+  时不设 sm_status 的 EXIT 循环，+0x7c4）到不了。PD 恢复后下一个 ENTRY 用新的源能力，正常启动。
+* 两者不打架：后备只看 TCPM 状态和“泵已关”，不写 PDM 任何字段；守护的判断不读后备状态；
+  硬复位期间 PDM 的请求在 TCPM 的 tcpm_bk_lock 上排队，失败一次，守护按 2/5/15 s 退避。
+* startup_guard=0（应急）时：硬复位在 ramp 结束前（事件 B 约 68 s）恢复 PD 则 ramp 请求直接
+  成功；若晚于 ramp 结束，PDM 停在缺陷 3 的 EXIT 循环（buck 5 V 充电）直到重新插拔。
+  不为此打补丁：把这个 EXIT 改成 HOLD 会让 PD 未恢复时反复进入不充电的 INIT_VBUS，比现状差。
+
+### 9.5 测试
+
+* `test_pdr`：事件 B 时间线（372.0 s 首次硬复位、30 s 后恢复、之后 2 h 不再动作）、10 s 持续性
+  与中途恢复重新计时、源端永不应答 3 h（前 3 次间隔 5 min，之后 30 min，从不停止）、拔出后
+  次数重置但间隔保持、计时回绕、负对照（关、本连接无 PPS、泵开、未连接、PE 就绪）各 2 h 0 次。
+* `test_guard_backstop`：事件 B 20 min，守护开/关各跑一次：硬复位都只 1 次、都在两泵关闭时、
+  时间相同（守护不影响后备）；守护开时有 RECOVER、恢复后不再 RECOVER、TUNE 样本 KEEP；
+  之后 TUNE 中 4 s 的 PE 未就绪（软复位）不触发。旧代码（桩）上这两组共 17 项失败。
+
+## 10. 部署与验收清单（0.2.35，未执行）
+
+部署前：确认装机版本 `cat /sys/kernel/cpfix/version` 为 0.2.34-ab925042671e；`cat
+/sys/module/tcpc_class/srcversion` 为 F425EFB0F08512D72606E21（与夹具一致，否则不装）。
+
+1. 先 `rmmod cpfix`，`insmod cpfix.ko enable=0`：dmesg 每个点 `verified`，`pd_recovery: type_c_port0 found`；
+   `/sys/kernel/cpfix/pd_recovery` 中 `tcpc=1`，充电器插着时 `attach=1 pe_ready=1 pe_state=34`。
+2. `echo 1 > /sys/module/cpfix/parameters/enable`；KSU 模块用 0.2.35 zip 更新，重启后再查一遍。
+3. 正常 PPS 充电：`apdo_seen=1`，`hard_resets=0`，`lost_ms=-1`。
+4. 真实软复位（P11）：dmesg 有 “tcpc received soft reset” 和 “failed to tune PDO”，没有
+   “MTK_ADAPTER_ERROR”；`/sys/kernel/cpfix/softreset` 的 tolerated +1；泵保持 0x04；
+   `pd_recovery` 的 lost_ms 若出现应在数百 ms 内回到 -1，`hard_resets` 不变。
+5. 真实 TYPEC_ONLY（事件 B 型）：`pd state = 2` 后约 10–12 s 出现
+   `pd_recovery: PE not ready for … hard reset 1 of this connection` 与 `hard reset returned N`；
+   之后 60 s 内 `PE ready … after the hard reset`、`pd state = 8`、PDM 重新 INIT_VBUS→TUNE；
+   `pd_recovery` 中 restored=1。若 not_restored 增加，记录 last_ret 和 pe_state，5 min 后应有第 2 次。
+6. 任何时候 `hard_resets` 增长都只能在 `pumps_off=1` 时；同一连接两次间隔 ≥5 min。
+
+回退（任选，由轻到重）：`echo 0 > /sys/module/cpfix/parameters/pd_recovery`（只关后备，
+写入 cpfix.conf 可开机保持）；`sreset_limit=0` / `startup_guard=0` 分别关 P11 / 守护；
+`echo 0 > …/enable` 全部原厂行为；KSU 管理器停用模块并重启，或装回 0.2.34 zip。

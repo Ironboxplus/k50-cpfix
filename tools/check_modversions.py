@@ -2,6 +2,7 @@
 """Check a module's imported CRCs and vermagic against the running kernel's tables.
 
   check_modversions.py [--allow-missing] <module.ko> <symvers> [<symvers> ...]
+  check_modversions.py --exports <exporter.ko> <symvers>
 
 Every entry of the module's __versions section must be present in one of the
 symvers tables with the same CRC, and the vermagic after the release string
@@ -11,6 +12,10 @@ versions are concerned.
 
 --allow-missing skips imports that no table lists (used for the vendor module,
 which also imports from modules we have no table for); listed ones must match.
+
+--exports checks a hand-written table against the exporting module instead: every
+line must name a symbol that module exports with that CRC (its __crc_ symbol)
+and export type (__ksymtab: EXPORT_SYMBOL, __ksymtab_gpl: EXPORT_SYMBOL_GPL).
 """
 import struct
 import sys
@@ -62,8 +67,37 @@ def read_module(path):
     return versions, info
 
 
+def check_exports(ko, table_path):
+    elf = ELFFile(open(ko, "rb"))
+    syms = list(elf.get_section_by_name(".symtab").iter_symbols())
+    crcs = {s.name[len("__crc_"):]: s["st_value"] & 0xffffffff for s in syms if s.name.startswith("__crc_")}
+    kind = {}
+    for s in syms:
+        if s.name.startswith("__ksymtab_") and isinstance(s["st_shndx"], int):
+            sec = elf.get_section(s["st_shndx"]).name
+            kind[s.name[len("__ksymtab_"):]] = "EXPORT_SYMBOL_GPL" if sec == "__ksymtab_gpl" else "EXPORT_SYMBOL"
+    name = next(i.split(b"=", 1)[1].decode() for i in elf.get_section_by_name(".modinfo").data().split(b"\0")
+                if i.startswith(b"name="))
+    failed = total = 0
+    for line in Path(table_path).read_text().splitlines():
+        if not line.strip():
+            continue
+        total += 1
+        crc, sym, mod, export = line.split("	")[:4]
+        want = (crcs.get(sym), kind.get(sym), name)
+        if want == (int(crc, 16), export, mod):
+            print(f"ok   {sym} {crc} {export} {mod}")
+        else:
+            failed += 1
+            print(f"FAIL {sym}: table {crc} {export} {mod}, {ko} has {want}")
+    print(f"passed {total - failed} failed {failed} total {total}")
+    return 1 if failed or not total else 0
+
+
 def main(argv):
     args = argv[1:]
+    if args[:1] == ["--exports"] and len(args) == 3:
+        return check_exports(args[1], args[2])
     allow_missing = "--allow-missing" in args
     args = [a for a in args if a != "--allow-missing"]
     if len(args) < 2:
