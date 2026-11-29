@@ -19,7 +19,7 @@ static void test_param_table(void)
 	/* Ranges and defaults from PLAN §2.3, P7 v3, P8 and P10. */
 	static const struct param want[] = {
 		{ "enable", 1, 0, 1, 0 },
-		{ "startup_guard", 0, 0, 1, 0 },
+		{ "startup_guard", 1, 0, 1, 0 },	/* boot default after 2026-11-29 Event C */
 		{ "entry_vbat_margin_mv", 90, 0, 250, 0 },
 		{ "entry_high_soc", 0, 50, 95, 1 },
 		{ "fast_ramp", 1, 0, 1, 0 },
@@ -34,6 +34,7 @@ static void test_param_table(void)
 		{ "fv_drop_max_mv", 0, 0, 100, 0 },
 		{ "fv_ceiling_mv", 4440, 4000, 4440, 0 },
 		{ "hvchg_icl_ma", 2000, 500, 2000, 0 },
+		{ "sreset_limit", 3, 2, 10, 1 },
 	};
 	unsigned int i, j, n = sizeof(params) / sizeof(params[0]);
 
@@ -231,6 +232,72 @@ static void test_hvchg_icl(void)
 	EQ(cpfix_hvchg_icl_ua(-1), 500000, "negative");
 }
 
+/*
+ * P11 with the two device events of 2026-11-29 (tests/fixtures/logs/event_a.txt,
+ * event_b.txt): both TUNE requests returned raw code 12 after "tcpc received soft
+ * reset"; mtk_pd_adapter folded it into MTK_ADAPTER_ERROR (4).
+ */
+static void test_sreset(void)
+{
+	struct cpfix_pd_capture a = { 1, CPFIX_PD_APDO, 9458, 4500, 12 };	/* 180.165256 */
+	struct cpfix_pd_capture b = { 1, CPFIX_PD_APDO, 10085, 4500, 12 };	/* 359.213598 */
+	struct cpfix_pd_capture c;
+	struct cpfix_sreset_hist h = { { 0 }, 0 };
+	static const int other[] = { 0, 10, 11, 13, 14, 17, 21, 22, 25, -4, -16 };
+	unsigned int i, t0 = 180165, t1 = 359213;
+
+	EQ(cpfix_p11_tolerate(1, 3, 4, &a, 9458, 4500, &h, t0), 1, "Event A: soft reset kept in TUNE");
+	EQ(h.n, 1, "Event A recorded");
+	EQ(cpfix_p11_tolerate(1, 3, 4, &b, 10085, 4500, &h, t1), 1, "Event B, 179 s later: new window");
+	/* the budget: a third soft reset within 120 s falls through to the vendor exit */
+	h.n = 0;
+	EQ(cpfix_p11_tolerate(1, 3, 4, &a, 9458, 4500, &h, 1000), 1, "1st in window");
+	EQ(cpfix_p11_tolerate(1, 3, 4, &a, 9458, 4500, &h, 30000), 1, "2nd in window");
+	EQ(cpfix_p11_tolerate(1, 3, 4, &a, 9458, 4500, &h, 60000), 0, "3rd in window exits");
+	EQ(cpfix_p11_tolerate(1, 3, 4, &a, 9458, 4500, &h, 90000), 0, "4th in window exits");
+	EQ(cpfix_p11_tolerate(1, 3, 4, &a, 9458, 4500, &h, 300000), 1, "window passed");
+	h.n = 0;
+	EQ(cpfix_p11_tolerate(1, 3, 4, &a, 9458, 4500, &h, 1000), 1, "1st");
+	EQ(cpfix_p11_tolerate(1, 3, 4, &a, 9458, 4500, &h, 1000 + CPFIX_SRESET_WINDOW_MS), 1,
+	   "exactly one window later the first no longer counts");
+	h.n = 0;
+	EQ(cpfix_p11_tolerate(1, 2, 4, &a, 9458, 4500, &h, 1000), 1, "limit 2: 1st");
+	EQ(cpfix_p11_tolerate(1, 2, 4, &a, 9458, 4500, &h, 2000), 0, "limit 2: 2nd exits");
+	/* jiffies_to_msecs wraps: differences stay correct across the wrap */
+	h.n = 0;
+	EQ(cpfix_p11_tolerate(1, 3, 4, &a, 9458, 4500, &h, 0xffffff00U), 1, "before wrap");
+	EQ(cpfix_p11_tolerate(1, 3, 4, &a, 9458, 4500, &h, 0x100U), 1, "after wrap");
+	EQ(cpfix_p11_tolerate(1, 3, 4, &a, 9458, 4500, &h, 0x200U), 0, "third across the wrap");
+	/* history is bounded at the largest limit */
+	h.n = 0;
+	for (i = 0; i < 25; i++)
+		cpfix_p11_tolerate(1, 10, 4, &a, 9458, 4500, &h, i * 1000);
+	EQ(h.n, CPFIX_SRESET_HIST, "history bounded");
+	EQ(h.t[CPFIX_SRESET_HIST - 1], 24000, "newest kept");
+	EQ(cpfix_p11_tolerate(1, 10, 4, &a, 9458, 4500, &h, 25000), 0, "10 in window with limit 10");
+
+	/* negative controls: everything else keeps the vendor exit and is not recorded */
+	h.n = 0;
+	EQ(cpfix_p11_tolerate(0, 3, 4, &a, 9458, 4500, &h, 1000), 0, "enable=0");
+	EQ(cpfix_p11_tolerate(1, 0, 4, &a, 9458, 4500, &h, 1000), 0, "sreset_limit=0 is off");
+	EQ(cpfix_p11_tolerate(1, 3, 3, &a, 9458, 4500, &h, 1000), 0, "REJECT already stays in TUNE");
+	EQ(cpfix_p11_tolerate(1, 3, 5, &a, 9458, 4500, &h, 1000), 0, "ADJUST");
+	EQ(cpfix_p11_tolerate(1, 3, 0, &a, 9458, 4500, &h, 1000), 0, "success");
+	EQ(cpfix_p11_tolerate(1, 3, -1, &a, 9458, 4500, &h, 1000), 0, "adapter early return");
+	for (i = 0; i < sizeof(other) / sizeof(other[0]); i++) {
+		c = a;
+		c.code = other[i];
+		EQ(cpfix_p11_tolerate(1, 3, 4, &c, 9458, 4500, &h, 1000), 0, "raw code %d", other[i]);
+	}
+	c = a; c.valid = 0;
+	EQ(cpfix_p11_tolerate(1, 3, 4, &c, 9458, 4500, &h, 1000), 0, "no capture from this task");
+	c = a; c.type = 0;
+	EQ(cpfix_p11_tolerate(1, 3, 4, &c, 9458, 4500, &h, 1000), 0, "APDO_START, not a TUNE request");
+	EQ(cpfix_p11_tolerate(1, 3, 4, &a, 9438, 4500, &h, 1000), 0, "capture of another voltage");
+	EQ(cpfix_p11_tolerate(1, 3, 4, &a, 9458, 4050, &h, 1000), 0, "capture of another current");
+	EQ(h.n, 0, "negative controls recorded nothing");
+}
+
 int main(void)
 {
 	test_param_table();
@@ -243,5 +310,6 @@ int main(void)
 	test_fv();
 	test_clamp_r();
 	test_hvchg_icl();
+	test_sreset();
 	return check_report();
 }

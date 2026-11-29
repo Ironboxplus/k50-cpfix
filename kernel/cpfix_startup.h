@@ -71,6 +71,15 @@ cpfix_start_decide(const struct cpfix_start_sample *s)
 	return s->state == 2 && s->enable_count < 4 ? CP_START_WAIT : CP_START_RECOVER;
 }
 
+/* A PD result that the guard treats as a failed setpoint. A soft reset that P11
+ * tolerates is not one: the vendor keeps TUNE and the previous accepted request,
+ * so the guard must not turn the same event into RECOVER on the next cycle. */
+static inline int cpfix_start_pd_failed(int ret, int sreset_tolerated)
+{
+	(void)sreset_tolerated;	/* baseline: any nonzero result */
+	return ret != 0;
+}
+
 /* KEEP also means outside our scope: it is not, by itself, evidence of health. */
 static inline int cpfix_start_healthy(const struct cpfix_start_sample *s)
 {

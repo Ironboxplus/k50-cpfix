@@ -27,7 +27,8 @@
 	X(clamp_headroom_mv, 400, 0, 800, 0)           \
 	X(fv_drop_max_mv, 0, 0, 100, 0)                \
 	X(fv_ceiling_mv, 4440, 4000, 4440, 0)          \
-	X(hvchg_icl_ma, 2000, 500, 2000, 0)
+	X(hvchg_icl_ma, 2000, 500, 2000, 0)            \
+	X(sreset_limit, 3, 2, 10, 1)
 
 #define CPFIX_TEMP_MAX_AGE_MS 10000	/* older battery temperature counts as hot */
 #define CPFIX_BAND_MIN_GAP 10		/* batt_temp_lo <= batt_temp_hi - 10 (0.1 degC) */
@@ -42,6 +43,66 @@
 /* P10 HVCHG input current, the hvchg_icl_ma range: QC2 9 V 2 A at most */
 #define CPFIX_HVCHG_ICL_MIN 500
 #define CPFIX_HVCHG_ICL_MAX 2000
+
+/*
+ * P11 PD soft reset during TUNE. Values verified in the installed binaries
+ * (device/pd-softreset.md): enum adapter_cap_type MTK_PD_APDO = 3, enum
+ * adapter_return_value MTK_ADAPTER_REJECT = 3 / MTK_ADAPTER_ERROR = 4,
+ * tcp_dpm_return_code TCP_DPM_RET_DROP_RECV_SRESET = 12 ("SReset1").
+ */
+#define CPFIX_PD_APDO 3
+#define CPFIX_ADAPTER_REJECT 3
+#define CPFIX_ADAPTER_ERROR 4
+#define CPFIX_DPM_RET_DROP_RECV_SRESET 12
+#define CPFIX_SRESET_WINDOW_MS 120000U
+#define CPFIX_SRESET_HIST 10		/* sreset_limit max */
+#define CPFIX_PD_CAPTURE_MAX_AGE_MS 1000
+
+/* Raw TCPM result of the last pd_set_cap_xm call, as seen at P11a. */
+struct cpfix_pd_capture {
+	int valid;	/* captured by this task, fresh and not yet consumed */
+	int type, mv, ma, code;
+};
+
+/* Times (ms, wrapping) of the received soft resets seen at P11b, newest last. */
+struct cpfix_sreset_hist {
+	unsigned int t[CPFIX_SRESET_HIST];
+	int n;
+};
+
+/* Record a soft reset at now_ms; 1 while fewer than limit fall within the window. */
+static inline int cpfix_sreset_note(struct cpfix_sreset_hist *h, unsigned int now_ms, int limit)
+{
+	int i, recent = 0;
+
+	if (h->n == CPFIX_SRESET_HIST) {
+		for (i = 1; i < CPFIX_SRESET_HIST; i++)
+			h->t[i - 1] = h->t[i];
+		h->n--;
+	}
+	h->t[h->n++] = now_ms;
+	for (i = 0; i < h->n; i++)
+		if (now_ms - h->t[i] < CPFIX_SRESET_WINDOW_MS)
+			recent++;
+	return recent < limit;
+}
+
+/*
+ * P11b: 1 when this failed TUNE request is to be handled like a rejected one
+ * (stay in TUNE, keep the last accepted setpoint, retry next cycle) instead of
+ * MTK_ADAPTER_ERROR -> EXIT. Only a received soft reset, matched to this very
+ * request, and only within the budget; every other failure keeps vendor behaviour.
+ * limit 0 is off. A soft reset is recorded only when everything else matched.
+ */
+static inline int cpfix_p11_tolerate(int on, int limit, int adapter_ret,
+				     const struct cpfix_pd_capture *c, int req_mv, int req_ma,
+				     struct cpfix_sreset_hist *h, unsigned int now_ms)
+{
+	/* baseline: vendor behaviour, every MTK_ADAPTER_ERROR ends TUNE */
+	(void)on; (void)limit; (void)adapter_ret; (void)c; (void)req_mv; (void)req_ma;
+	(void)h; (void)now_ms;
+	return 0;
+}
 
 static inline int cpfix_streq(const char *a, const char *b)
 {

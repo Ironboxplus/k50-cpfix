@@ -15,6 +15,74 @@ static struct cpfix_start_sample failing_start(void)
 	return s;
 }
 
+/* 2026-11-29, tests/fixtures/logs/event_a.txt: first PDM cycle after the TUNE request
+ * that returned 12 (180.182202). The request stays the last accepted one, 9438 mV. */
+static struct cpfix_start_sample event_a_after_sreset(void)
+{
+	struct cpfix_start_sample s = {
+		.state = 3, .mode = 1, .pd_type = 4, .valid = CP_START_VALID,
+		.converter = {0x04, 0x04}, .enabled = 3, .vbus = 8752, .cp_vbat = 4308,
+		.bms_vbat = 4309, .request = 9438, .min_request = 3600,
+		.max_request = 11000, .low_gap = 400, .high_gap = 600,
+	};
+	return s;
+}
+
+/* tests/fixtures/logs/event_c.txt, 26.309618: TUNE entered with neither pump switching
+ * (total IBUS 55 mA, battery discharging at 699 mA). */
+static struct cpfix_start_sample event_c_tune(void)
+{
+	struct cpfix_start_sample s = {
+		.state = 3, .mode = 1, .pd_type = 4, .valid = CP_START_VALID,
+		.converter = {0x10, 0x00}, .enabled = 3, .vbus = 8523, .cp_vbat = 3605,
+		.bms_vbat = 3987, .request = 8320, .min_request = 3600,
+		.max_request = 11000, .low_gap = 400, .high_gap = 600,
+	};
+	return s;
+}
+
+static void test_events_20261129(void)
+{
+	struct cpfix_start_sample s = event_a_after_sreset();
+	int ret;
+
+	s.request_failed = cpfix_start_pd_failed(4, 1);
+	EQ(cpfix_start_decide(&s), CP_START_KEEP, "Event A: tolerated soft reset is not a failed setpoint");
+	EQ(cpfix_start_healthy(&s), 1, "Event A: still healthy switching");
+	s.request_failed = cpfix_start_pd_failed(4, 0);
+	EQ(cpfix_start_decide(&s), CP_START_RECOVER, "Event A without P11: the guard would recover");
+	for (ret = -16; ret <= 25; ret++) {
+		if (!ret)
+			continue;
+		s.request_failed = cpfix_start_pd_failed(ret, 0);
+		EQ(cpfix_start_decide(&s), CP_START_RECOVER, "untolerated adapter result %d", ret);
+	}
+	s.request_failed = cpfix_start_pd_failed(0, 0);
+	EQ(cpfix_start_decide(&s), CP_START_KEEP, "accepted request");
+	/* Event A, 180.149652, before the request: the healthy baseline the guard must keep. */
+	s = event_a_after_sreset();
+	s.vbus = 8778; s.cp_vbat = 4335;
+	EQ(cpfix_start_decide(&s), CP_START_KEEP, "Event A healthy TUNE at 2.25 A");
+	/* A tolerated soft reset must still not hide a hardware fault in the same sample. */
+	s.request_failed = cpfix_start_pd_failed(4, 1);
+	s.converter[1] = 0x10;
+	EQ(cpfix_start_decide(&s), CP_START_RECOVER, "ERRORHI after a tolerated soft reset");
+	s.converter[1] = 0x00;
+	EQ(cpfix_start_decide(&s), CP_START_RECOVER, "lost switching after a tolerated soft reset");
+	s.converter[1] = 0x04; s.pd_type = 0;
+	EQ(cpfix_start_decide(&s), CP_START_RECOVER, "PD type lost after a tolerated soft reset");
+	/* Event C: 80 s of TUNE with no conversion while startup_guard was 0 at boot. */
+	s = event_c_tune();
+	EQ(cpfix_start_decide(&s), CP_START_RECOVER, "Event C: ERRORHI/no switching in TUNE");
+	EQ(cpfix_start_healthy(&s), 0, "Event C is not healthy");
+	/* Event B, 361.586343: INIT_VBUS after the hard reset, APDO_START returned -16. */
+	s = failing_start();
+	s.converter[0] = s.converter[1] = 0x20; s.vbus = 5227; s.cp_vbat = 3877;
+	s.bms_vbat = 4083; s.request = 8266; s.init_count = 1;
+	s.request_failed = cpfix_start_pd_failed(4, 0);
+	EQ(cpfix_start_decide(&s), CP_START_RECOVER, "Event B: failed request in INIT_VBUS");
+}
+
 int main(void)
 {
 	struct cpfix_start_sample s = failing_start();
@@ -114,5 +182,6 @@ int main(void)
 		EQ(7991 <= low ? CP_START_UP : 7991 >= base+600 ? CP_START_DOWN : CP_START_READY,
 		   i, "comparison operands reach the intended vendor branch %d", i);
 	}
+	test_events_20261129();
 	return check_report();
 }

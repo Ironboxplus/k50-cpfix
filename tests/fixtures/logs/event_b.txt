@@ -1,0 +1,552 @@
+# klog_live.txt lines 52132-52420 and 53540-53800 (2026-11-29, cpfix 0.2.34-ab925042671e, startup_guard=0)
+[  358.140086] [XMCHG_SC8551_MASTER], dump converter SC state Reg [0A] = 0x04
+[  358.144915] [XMCHG_SC8551_SLAVE], dump converter SC state Reg [0A] = 0x04
+[  358.157261] ops_sc8551_get_bypass_support 1
+[  358.158831] typec_burn_get 0
+[  358.158922] [XMCHG_PDM] mt6375 vbus= 8856250, master_vbus=8880, master_ibus=1107, master_vbatt=4378, slave_ibus=1151, total_ibus=2258, master_enable=1, slave_enable=1, cycle_count=1697
+[  358.158953] [XMCHG_PDM] soc=46, tbat = 355, vbatt=4356, ibatt=-3716, jeita_index=4, vbatt_step=1, ibatt_step=2, vbus_step=5, ibus_step=5, final_step=1, target_fcc=8100, sw_cv=0, charge_full=0, input_suspend=0, typec_burn=0, i2c_error_count=0, bms_slave_connect_error=0
+[  358.158979] [XMCHG_PDM] master_cp_bypass=0, slave_cp_bypass=0, bypass_enable=0, bypass_support=1, thermal_limit_fcc=12400, night_charging=0, smart_chg_status=0X0 
+[  358.159001] [XMCHG_PDM] pdm_bypass_check apdo_max_ibus=4500 target_fcc=8100 apdo_max_ibus_temp=4500
+[  358.159022] [XMCHG_PDM] pdm_bypass_check [0 , 0 , 400 , 600 ] [450, 9112, 4050 ]
+[  358.159053] [XMCHG_PDM] min_thermal_limit_fcc =2500
+[  358.159078] [XMCHG_PDM] pdm_taper_charge bypass_enable=0 cv_ibat=2000
+[  358.159102] [XMCHG_PDM] pdm_taper_reduce_current: cycle_count=1697, cv_ibat=2000, reduce_ma=500, curr_cv_fv=4440
+[  358.159123] [XMCHG_PDM] pdm_taper_charge cv_vbat=4435, taper_count=0, soc=46, cycle_count = 1697
+[  358.159139] [XMCHG_PDM] pdm_taper_charge false
+[  358.159166] [XMCHG_PDM] pdm_tune_pdo vbus_limit=11000 ibus_limit=4050 apdo_max_ibus_temp=4500, ibus_limit_thr=200
+[  358.185564] [XMCHG_PDM] vcell[4356], fv[4450 4440], ov_cnt[0]
+[  358.432151] charger_manager_get_sic_current sic_current=22000
+[  358.476232] cp_vbus_get 8846
+[  358.521961] cp_vbus_get 8868
+[  358.605810] mt6375-chg 11280000.i2c:mt6375@34:chg: get mt6375 charger status=4 vbus = 8856
+[  358.617727] mt6375-chg 11280000.i2c:mt6375@34:chg: get mt6375 charger status=4 vbus = 8843
+[  358.625763] monitor_typec_burn get typec temp=341 otg_enable=0
+[  358.635629] [pd_get_pdos] tcpm_inquire_pd_source_cap is 0.
+[  358.663542] [pd_get_pdos] tcpm_inquire_pd_source_cap is 0.
+[  358.688571] [pd_get_pdos] tcpm_inquire_pd_source_cap is 0.
+[  358.693271] [XMCHG_PDM] vcell[4346], fv[4450 4440], ov_cnt[0]
+[  358.701476] [pd_get_pdos] tcpm_inquire_pd_source_cap is 0.
+[  358.734977] [pd_get_pdos] tcpm_inquire_pd_source_cap is 0.
+[  358.745573] [pd_get_pdos] tcpm_inquire_pd_source_cap is 0.
+[  358.757848] [pd_get_pdos] tcpm_inquire_pd_source_cap is 0.
+[  359.179662] [XMCHG_SC8551_MASTER], dump converter SC state Reg [0A] = 0x04
+[  359.184615] [XMCHG_SC8551_SLAVE], dump converter SC state Reg [0A] = 0x04
+[  359.196325] ops_sc8551_get_bypass_support 1
+[  359.197153] typec_burn_get 0
+[  359.197212] [XMCHG_PDM] mt6375 vbus= 8850000, master_vbus=8883, master_ibus=1110, master_vbatt=4377, slave_ibus=1157, total_ibus=2267, master_enable=1, slave_enable=1, cycle_count=1697
+[  359.197232] [XMCHG_PDM] soc=46, tbat = 355, vbatt=4346, ibatt=-3783, jeita_index=4, vbatt_step=1, ibatt_step=2, vbus_step=5, ibus_step=5, final_step=0, target_fcc=8100, sw_cv=0, charge_full=0, input_suspend=0, typec_burn=0, i2c_error_count=0, bms_slave_connect_error=0
+[  359.197247] [XMCHG_PDM] master_cp_bypass=0, slave_cp_bypass=0, bypass_enable=0, bypass_support=1, thermal_limit_fcc=12400, night_charging=0, smart_chg_status=0X0 
+[  359.197261] [XMCHG_PDM] pdm_bypass_check apdo_max_ibus=4500 target_fcc=8100 apdo_max_ibus_temp=4500
+[  359.197283] [XMCHG_PDM] pdm_bypass_check [0 , 0 , 400 , 600 ] [450, 9092, 4050 ]
+[  359.197302] [XMCHG_PDM] min_thermal_limit_fcc =2500
+[  359.197321] [XMCHG_PDM] pdm_taper_charge bypass_enable=0 cv_ibat=2000
+[  359.197339] [XMCHG_PDM] pdm_taper_reduce_current: cycle_count=1697, cv_ibat=2000, reduce_ma=500, curr_cv_fv=4440
+[  359.197352] [XMCHG_PDM] pdm_taper_charge cv_vbat=4435, taper_count=0, soc=46, cycle_count = 1697
+[  359.197362] [XMCHG_PDM] pdm_taper_charge false
+[  359.197379] [XMCHG_PDM] pdm_tune_pdo vbus_limit=11000 ibus_limit=4050 apdo_max_ibus_temp=4500, ibus_limit_thr=200
+[  359.197389] [XMCHG_PDM] tune PDO vbus=10085, ibus=4500
+[  359.205279] [XMCHG_PDM] vcell[4346], fv[4450 4440], ov_cnt[0]
+[  359.213547] pd_tcp_notifier_call: tcpc received soft reset.
+[  359.213598] [pd_set_cap_xm] type:3 mV:10085 mA:4500 ret:12
+[  359.213675] [XMCHG_PDM] failed to tune PDO
+[  359.213689] [XMCHG_PDM] MTK_ADAPTER_ERROR
+[  359.213701] [XMCHG_PDM] state change:PD_PM_STATE_TUNE -> PD_PM_STATE_EXIT
+[  359.215342] [XMCHG_SC8551_MASTER], dump converter SC state Reg [0A] = 0x04
+[  359.219215] [XMCHG_SC8551_SLAVE], dump converter SC state Reg [0A] = 0x04
+[  359.229647] ops_sc8551_get_bypass_support 1
+[  359.230519] typec_burn_get 0
+[  359.230597] [XMCHG_PDM] mt6375 vbus= 8831250, master_vbus=8865, master_ibus=1118, master_vbatt=4375, slave_ibus=1145, total_ibus=2263, master_enable=1, slave_enable=1, cycle_count=1697
+[  359.230623] [XMCHG_PDM] soc=46, tbat = 355, vbatt=4346, ibatt=-3783, jeita_index=4, vbatt_step=1, ibatt_step=2, vbus_step=5, ibus_step=5, final_step=1, target_fcc=8100, sw_cv=0, charge_full=0, input_suspend=0, typec_burn=0, i2c_error_count=0, bms_slave_connect_error=0
+[  359.230644] [XMCHG_PDM] master_cp_bypass=0, slave_cp_bypass=0, bypass_enable=0, bypass_support=1, thermal_limit_fcc=12400, night_charging=0, smart_chg_status=0X0 
+[  359.230661] [XMCHG_PDM] pdm_bypass_check apdo_max_ibus=4500 target_fcc=8100 apdo_max_ibus_temp=4500
+[  359.230677] [XMCHG_PDM] pdm_bypass_check [0 , 0 , 400 , 600 ] [450, 9092, 4050 ]
+[  359.230705] [XMCHG_SC8551_MASTER] [ENABLE_CHARGE_PUMP] 0
+[  359.231347] [XMCHG_SC8551_MASTER] [ENABLE_CHARGE_PUMP] ret = 0
+[  359.231364] [XMCHG_SC8551_SLAVE] [ENABLE_CHARGE_PUMP] 0
+[  359.231987] [XMCHG_SC8551_SLAVE] [ENABLE_CHARGE_PUMP] ret = 0
+[  359.598647] [pd_set_cap_xm] type:3 mV:5000 mA:3000 ret:13
+[  359.598740] PD Notify HardReset
+[  359.598878] rt-pd-manager soc:rt-pd-manager: pd_tcp_notifier_call pd state = 9
+[  359.599710] pd_tcp_notifier_call: sink vbus 0mV 0mA type(0x82)
+[  359.599730] psy_charger_set_property: prop:33 1
+[  359.602221] mtk_charger_enable_power_path: power path is already en = 0
+[  359.628629] Vbat=4341 vbats=3920 vbus:10293 ibus:0 I=-2806 T=35 uisoc:46 type:std>std pd:0 swchg_ibat:0 cv:4440000
+[  359.628720] mtk_charger_start_timer: alarm timer start:1, 369 587943790
+[  359.669772] mt6375-chg 11280000.i2c:mt6375@34:chg: get mt6375 charger status=4 vbus = 7012
+[  359.677938] mt6375-chg 11280000.i2c:mt6375@34:chg: get mt6375 charger status=4 vbus = 6375
+[  359.685412] mt6375-chg 11280000.i2c:mt6375@34:chg: get mt6375 charger status=4 vbus = 5756
+[  359.693494] monitor_typec_burn get typec temp=339 otg_enable=0
+[  359.721268] [XMCHG_PDM] vcell[4341], fv[4450 4440], ov_cnt[0]
+[  359.723134] cp_vbus_get 5227
+[  359.741431] mt6375-chg 11280000.i2c:mt6375@34:chg: get mt6375 charger status=4 vbus = 5243
+[  359.773469] Vbat=4341 vbats=3908 vbus:5237 ibus:0 I=-2806 T=35 uisoc:46 type:std>std pd:0 swchg_ibat:0 cv:4440000
+[  359.773536] mtk_charger_start_timer: alarm timer start:1, 369 732760405
+[  359.810151] mt6375-chg 11280000.i2c:mt6375@34:chg: get mt6375 charger status=4 vbus = 5193
+[  359.854536] charger_manager_get_sic_current sic_current=22000
+[  359.857002] mt6375-chg 11280000.i2c:mt6375@34:chg: get mt6375 charger status=4 vbus = 5237
+[  360.007139] charger_manager_get_sic_current sic_current=22000
+[  360.036815] cp_vbus_get 5193
+[  360.069473] cp_vbus_get 5261
+[  360.073596] pd_tcp_notifier_call: sink vbus 0mV 0mA type(0x82)
+[  360.140005] [XMCHG_PDM] pdm exit vbus=5262500
+[  360.146962] [XMCHG_PDM] icl_effective_result = 3000
+[  360.162029] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  360.187402] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  360.199350] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  360.222699] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  360.229451] [XMCHG_PDM] vcell[4341], fv[4450 4440], ov_cnt[0]
+[  360.249787] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  360.252857] set_soft_reset_status:pd_soft_reset = 0
+[  360.293241] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  360.312604] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  360.456004] is_charger_exist:1 system_soc_now:46 temp:355 rsoc:45
+[  360.549730] pd_tcp_notifier_call: sink vbus 0mV 0mA type(0x82)
+[  360.717872] mt6375-chg 11280000.i2c:mt6375@34:chg: get mt6375 charger status=4 vbus = 4631
+[  360.726457] mt6375-chg 11280000.i2c:mt6375@34:chg: get mt6375 charger status=4 vbus = 4637
+[  360.736038] monitor_typec_burn get typec temp=339 otg_enable=0
+[  360.745307] [XMCHG_PDM] vcell[3933], fv[4450 4440], ov_cnt[0]
+[  360.784221] [XMCHG_PDM] dump PDO min_mv=5000, max_mv=5000, ibus=3000, type=0
+[  360.784233] [XMCHG_PDM] dump PDO min_mv=9000, max_mv=9000, ibus=2000, type=0
+[  360.784244] [XMCHG_PDM] dump PDO min_mv=12000, max_mv=12000, ibus=1500, type=0
+[  360.784255] [XMCHG_PDM] dump PDO min_mv=3300, max_mv=5900, ibus=3000, type=3
+[  360.784266] [XMCHG_PDM] dump PDO min_mv=3300, max_mv=11000, ibus=4500, type=3
+[  360.784276] [XMCHG_PDM] pd_type = 4, cp_4_1_mode = 0
+[  360.784288] [XMCHG_PDM] MAX_PDO = [11000 4500 49]
+[  360.784297] [XMCHG_PDM] legal_pdo = 1
+[  360.784308] [XMCHG_PDM] state change:PD_PM_STATE_EXIT -> PD_PM_STATE_ENTRY
+[  360.792227] [XMCHG_SC8551_MASTER], dump converter SC state Reg [0A] = 0x20
+[  360.799799] [XMCHG_SC8551_SLAVE], dump converter SC state Reg [0A] = 0x20
+[  360.813505] ops_sc8551_get_bypass_support 1
+[  360.814389] typec_burn_get 0
+[  360.814456] [XMCHG_PDM] mt6375 vbus= 4637500, master_vbus=4653, master_ibus=3, master_vbatt=4103, slave_ibus=1, total_ibus=4, master_enable=0, slave_enable=0, cycle_count=1697
+[  360.814480] [XMCHG_PDM] soc=46, tbat = 355, vbatt=3933, ibatt=134, jeita_index=4, vbatt_step=1, ibatt_step=2, vbus_step=5, ibus_step=5, final_step=1, target_fcc=8100, sw_cv=0, charge_full=0, input_suspend=0, typec_burn=0, i2c_error_count=0, bms_slave_connect_error=0
+[  360.814498] [XMCHG_PDM] master_cp_bypass=0, slave_cp_bypass=0, bypass_enable=0, bypass_support=1, thermal_limit_fcc=12400, night_charging=0, smart_chg_status=0X0 
+[  360.814515] [XMCHG_PDM] pdm_bypass_check apdo_max_ibus=4500 target_fcc=8100 apdo_max_ibus_temp=4500
+[  360.814531] [XMCHG_PDM] pdm_bypass_check [0 , 0 , 400 , 600 ] [450, 8266, 4050 ]
+[  360.814557] [XMCHG_PDM] min_thermal_limit_fcc =2500
+[  360.814576] [XMCHG_PDM] state change:PD_PM_STATE_ENTRY -> PD_PM_STATE_INIT_VBUS
+[  360.814594] [XMCHG_SC8551_MASTER] [ENABLE_BYPASS] 0
+[  360.815670] [XMCHG_SC8551_SLAVE] [ENABLE_BYPASS] 0
+[  360.816659] [XMCHG_SC8551_MASTER] ops mode init value = 1
+[  360.816684] [XMCHG_SC8551_SLAVE] ops mode init value = 1
+[  361.021034] pd_tcp_notifier_call: sink vbus 5000mV 3000mA type(0x84)
+[  361.021050] psy_charger_set_property: prop:33 0
+[  361.021916] mtk_charger_enable_power_path: enable power path = 1
+[  361.022631] rt-pd-manager soc:rt-pd-manager: pd_tcp_notifier_call pd state = 2
+[  361.054698] Vbat=3933 vbats=3903 vbus:5212 ibus:0 I=134 T=35 uisoc:46 type:std>std pd:5 swchg_ibat:0 cv:4440000
+[  361.054795] mtk_charger_start_timer: alarm timer start:1, 371 14017559
+[  361.096635] mt6375-chg 11280000.i2c:mt6375@34:chg: get mt6375 charger status=4 vbus = 5156
+[  361.145819] mt6375-chg 11280000.i2c:mt6375@34:chg: get mt6375 charger status=4 vbus = 5193
+[  361.176826] Vbat=3933 vbats=3908 vbus:5243 ibus:0 I=134 T=35 uisoc:46 type:std>std pd:5 swchg_ibat:0 cv:4440000
+[  361.176876] mtk_charger_start_timer: alarm timer start:1, 371 136100097
+[  361.216772] mt6375-chg 11280000.i2c:mt6375@34:chg: get mt6375 charger status=4 vbus = 5243
+[  361.241376] [XMCHG_SC8551_MASTER] ops_sc8551_enable_adc: 1 
+[  361.241811] [XMCHG_SC8551_SLAVE] ops_sc8551_enable_adc: 1 
+[  361.241841] [XMCHG_PDM] enter pdpm_state_entry cp_work_mode=1
+[  361.244297] [XMCHG_SC8551_MASTER], dump converter SC state Reg [0A] = 0x20
+[  361.249028] [XMCHG_SC8551_SLAVE], dump converter SC state Reg [0A] = 0x20
+[  361.257626] [XMCHG_PDM] vcell[3933], fv[4450 4440], ov_cnt[0]
+[  361.261919] ops_sc8551_get_bypass_support 1
+[  361.262765] typec_burn_get 0
+[  361.262835] [XMCHG_PDM] mt6375 vbus= 5206250, master_vbus=5167, master_ibus=3, master_vbatt=3892, slave_ibus=3, total_ibus=6, master_enable=0, slave_enable=0, cycle_count=1697
+[  361.262859] [XMCHG_PDM] soc=46, tbat = 355, vbatt=3933, ibatt=134, jeita_index=4, vbatt_step=1, ibatt_step=2, vbus_step=5, ibus_step=5, final_step=0, target_fcc=8100, sw_cv=0, charge_full=0, input_suspend=0, typec_burn=0, i2c_error_count=0, bms_slave_connect_error=0
+[  361.262877] [XMCHG_PDM] master_cp_bypass=0, slave_cp_bypass=0, bypass_enable=0, bypass_support=1, thermal_limit_fcc=12400, night_charging=0, smart_chg_status=0X0 
+[  361.262895] [XMCHG_PDM] pdm_bypass_check apdo_max_ibus=4500 target_fcc=8100 apdo_max_ibus_temp=4500
+[  361.262912] [XMCHG_PDM] pdm_bypass_check [0 , 0 , 400 , 600 ] [450, 8266, 4050 ]
+[  361.262954] [pd_set_cap_xm] type:0 mV:8266 mA:4050 ret:-16
+[  361.262973] [XMCHG_PDM] request first PDO = [8266 4050]
+[  361.269534] mt6375-chg 11280000.i2c:mt6375@34:chg: get mt6375 charger status=4 vbus = 5212
+[  361.550461] charger_manager_get_sic_current sic_current=22000
+[  361.574913] [XMCHG_SC8551_MASTER], dump converter SC state Reg [0A] = 0x20
+[  361.576712] [XMCHG_SC8551_SLAVE], dump converter SC state Reg [0A] = 0x20
+[  361.585558] ops_sc8551_get_bypass_support 1
+[  361.586244] typec_burn_get 0
+[  361.586293] cp_vbus_get 5186
+[  361.586343] [XMCHG_PDM] mt6375 vbus= 5237500, master_vbus=5227, master_ibus=3, master_vbatt=3877, slave_ibus=3, total_ibus=6, master_enable=0, slave_enable=0, cycle_count=1697
+[  361.586372] [XMCHG_PDM] soc=46, tbat = 355, vbatt=4083, ibatt=-50, jeita_index=4, vbatt_step=1, ibatt_step=2, vbus_step=5, ibus_step=5, final_step=0, target_fcc=8100, sw_cv=0, charge_full=0, input_suspend=0, typec_burn=0, i2c_error_count=0, bms_slave_connect_error=0
+[  361.586396] [XMCHG_PDM] master_cp_bypass=0, slave_cp_bypass=0, bypass_enable=0, bypass_support=1, thermal_limit_fcc=12400, night_charging=0, smart_chg_status=0X0 
+[  361.586417] [XMCHG_PDM] pdm_bypass_check apdo_max_ibus=4500 target_fcc=8100 apdo_max_ibus_temp=4500
+[  361.586437] [XMCHG_PDM] pdm_bypass_check [0 , 0 , 400 , 600 ] [450, 8566, 4050 ]
+[  361.648541] cp_vbus_get 5227
+[  361.707819] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  361.730560] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  361.752313] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  361.763512] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  361.765558] [XMCHG_PDM] vcell[4083], fv[4450 4440], ov_cnt[0]
+[  361.776186] mt6375-chg 11280000.i2c:mt6375@34:chg: get mt6375 charger status=4 vbus = 5162
+[  361.781665] mt6375-chg 11280000.i2c:mt6375@34:chg: get mt6375 charger status=4 vbus = 5212
+[  361.785259] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  361.789332] monitor_typec_burn get typec temp=336 otg_enable=0
+[  361.793546] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  361.809417] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  362.049110] cp_vbus_get 5246
+[  362.197351] charger_manager_get_sic_current sic_current=22000
+[  362.277379] [XMCHG_PDM] vcell[4083], fv[4450 4440], ov_cnt[0]
+[  362.789544] [XMCHG_PDM] vcell[3890], fv[4450 4440], ov_cnt[0]
+[  362.830207] mt6375-chg 11280000.i2c:mt6375@34:chg: get mt6375 charger status=4 vbus = 5212
+[  362.838349] mt6375-chg 11280000.i2c:mt6375@34:chg: get mt6375 charger status=4 vbus = 5250
+[  362.845550] monitor_typec_burn get typec temp=335 otg_enable=0
+[  363.020090] charger_manager_get_sic_current sic_current=22000
+[  363.041272] cp_vbus_get 5253
+[  363.069319] cp_vbus_get 5201
+[  363.108949] [pd_set_cap_xm] type:3 mV:8306 mA:4050 ret:25
+[  363.147421] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  363.172112] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  363.185299] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  363.216293] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  363.250923] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  363.262742] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  363.276920] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  363.301649] [XMCHG_PDM] vcell[3890], fv[4450 4440], ov_cnt[0]
+[  363.435015] [XMCHG_SC8551_MASTER], dump converter SC state Reg [0A] = 0x20
+[  363.441325] [XMCHG_SC8551_SLAVE], dump converter SC state Reg [0A] = 0x20
+[  363.453171] ops_sc8551_get_bypass_support 1
+[  363.454052] typec_burn_get 0
+[  363.454104] [XMCHG_PDM] mt6375 vbus= 5168750, master_vbus=5212, master_ibus=3, master_vbatt=3851, slave_ibus=3, total_ibus=6, master_enable=0, slave_enable=0, cycle_count=1697
+[  363.454124] [XMCHG_PDM] soc=46, tbat = 355, vbatt=3890, ibatt=605, jeita_index=4, vbatt_step=1, ibatt_step=2, vbus_step=5, ibus_step=5, final_step=0, target_fcc=8100, sw_cv=0, charge_full=0, input_suspend=0, typec_burn=0, i2c_error_count=0, bms_slave_connect_error=0
+[  363.454139] [XMCHG_PDM] master_cp_bypass=0, slave_cp_bypass=0, bypass_enable=0, bypass_support=1, thermal_limit_fcc=12400, night_charging=0, smart_chg_status=0X0 
+[  363.454152] [XMCHG_PDM] pdm_bypass_check apdo_max_ibus=4500 target_fcc=8100 apdo_max_ibus_temp=4500
+[  363.454164] [XMCHG_PDM] pdm_bypass_check [0 , 0 , 400 , 600 ] [450, 8180, 4050 ]
+[  363.813583] [XMCHG_PDM] vcell[3893], fv[4450 4440], ov_cnt[0]
+[  363.887043] mt6375-chg 11280000.i2c:mt6375@34:chg: get mt6375 charger status=4 vbus = 5168
+[  363.894079] mt6375-chg 11280000.i2c:mt6375@34:chg: get mt6375 charger status=4 vbus = 5181
+[  363.904279] monitor_typec_burn get typec temp=334 otg_enable=0
+[  364.325432] [XMCHG_PDM] vcell[3893], fv[4450 4440], ov_cnt[0]
+[  364.433998] cp_vbus_get 5246
+[  364.480271] charger_manager_get_sic_current sic_current=22000
+[  364.525987] cp_vbus_get 5205
+[  364.557933] cp_vbus_get 5223
+[  364.561069] charger_manager_get_sic_current sic_current=22000
+[  364.640573] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  364.673000] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  364.686375] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  364.697922] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  364.719877] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  364.733159] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  364.742520] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  364.837883] [XMCHG_PDM] vcell[3880], fv[4450 4440], ov_cnt[0]
+[  364.942621] mt6375-chg 11280000.i2c:mt6375@34:chg: get mt6375 charger status=4 vbus = 5206
+[  364.950109] mt6375-chg 11280000.i2c:mt6375@34:chg: get mt6375 charger status=4 vbus = 5212
+[  364.960725] monitor_typec_burn get typec temp=333 otg_enable=0
+[  364.964874] [pd_set_cap_xm] type:3 mV:8346 mA:4050 ret:25
+[  365.287633] [XMCHG_SC8551_MASTER], dump converter SC state Reg [0A] = 0x20
+[  365.297436] [XMCHG_SC8551_SLAVE], dump converter SC state Reg [0A] = 0x20
+[  365.309821] ops_sc8551_get_bypass_support 1
+[  365.311075] typec_burn_get 0
+[  365.311167] [XMCHG_PDM] mt6375 vbus= 5218750, master_vbus=5197, master_ibus=3, master_vbatt=3875, slave_ibus=3, total_ibus=6, master_enable=0, slave_enable=0, cycle_count=1697
+[  365.311199] [XMCHG_PDM] soc=46, tbat = 355, vbatt=3880, ibatt=527, jeita_index=4, vbatt_step=1, ibatt_step=2, vbus_step=5, ibus_step=5, final_step=0, target_fcc=8100, sw_cv=0, charge_full=0, input_suspend=0, typec_burn=0, i2c_error_count=0, bms_slave_connect_error=0
+[  365.311225] [XMCHG_PDM] master_cp_bypass=0, slave_cp_bypass=0, bypass_enable=0, bypass_support=1, thermal_limit_fcc=12400, night_charging=0, smart_chg_status=0X0 
+[  365.311249] [XMCHG_PDM] pdm_bypass_check apdo_max_ibus=4500 target_fcc=8100 apdo_max_ibus_temp=4500
+[  365.311271] [XMCHG_PDM] pdm_bypass_check [0 , 0 , 400 , 600 ] [450, 8160, 4050 ]
+[  365.353354] [XMCHG_PDM] vcell[3880], fv[4450 4440], ov_cnt[0]
+[  365.865560] [XMCHG_PDM] vcell[3863], fv[4450 4440], ov_cnt[0]
+[  365.943986] charger_manager_get_sic_current sic_current=22000
+[  365.969308] cp_vbus_get 5178
+[  365.997311] mt6375-chg 11280000.i2c:mt6375@34:chg: get mt6375 charger status=4 vbus = 5225
+[  366.004644] mt6375-chg 11280000.i2c:mt6375@34:chg: get mt6375 charger status=4 vbus = 5181
+[  366.013075] monitor_typec_burn get typec temp=332 otg_enable=0
+[  366.032456] cp_vbus_get 5175
+[  366.113962] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  366.121958] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  366.159594] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  366.172207] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  366.206174] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  366.233012] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  366.263062] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  366.373944] [XMCHG_PDM] vcell[3863], fv[4450 4440], ov_cnt[0]
+[  366.587110] [pd_set_cap_xm] type:3 mV:8386 mA:4050 ret:17
+[  366.815860] cp_vbus_get 5178
+[  366.889431] [XMCHG_PDM] vcell[3881], fv[4450 4440], ov_cnt[0]
+[  366.919002] [XMCHG_SC8551_MASTER], dump converter SC state Reg [0A] = 0x20
+[  366.922651] [XMCHG_SC8551_SLAVE], dump converter SC state Reg [0A] = 0x20
+[  366.933615] ops_sc8551_get_bypass_support 1
+[  366.936568] typec_burn_get 0
+[  366.936667] [XMCHG_PDM] mt6375 vbus= 5187500, master_vbus=5250, master_ibus=3, master_vbatt=3870, slave_ibus=3, total_ibus=6, master_enable=0, slave_enable=0, cycle_count=1697
+[  366.936703] [XMCHG_PDM] soc=46, tbat = 355, vbatt=3881, ibatt=598, jeita_index=4, vbatt_step=1, ibatt_step=2, vbus_step=5, ibus_step=5, final_step=0, target_fcc=8100, sw_cv=0, charge_full=0, input_suspend=0, typec_burn=0, i2c_error_count=0, bms_slave_connect_error=0
+[  366.936731] [XMCHG_PDM] master_cp_bypass=0, slave_cp_bypass=0, bypass_enable=0, bypass_support=1, thermal_limit_fcc=12400, night_charging=0, smart_chg_status=0X0 
+[  366.936756] [XMCHG_PDM] pdm_bypass_check apdo_max_ibus=4500 target_fcc=8100 apdo_max_ibus_temp=4500
+[  366.936780] [XMCHG_PDM] pdm_bypass_check [0 , 0 , 400 , 600 ] [450, 8162, 4050 ]
+[  366.962406] charger_manager_get_sic_current sic_current=22000
+[  367.053601] mt6375-chg 11280000.i2c:mt6375@34:chg: get mt6375 charger status=4 vbus = 5168
+[  367.061759] mt6375-chg 11280000.i2c:mt6375@34:chg: get mt6375 charger status=4 vbus = 5193
+[  367.069377] monitor_typec_burn get typec temp=331 otg_enable=0
+[  367.397321] [XMCHG_PDM] vcell[3881], fv[4450 4440], ov_cnt[0]
+[  367.477912] charger_manager_get_sic_current sic_current=22000
+[  367.504935] cp_vbus_get 5227
+[  367.544434] cp_vbus_get 5212
+[  367.685205] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  367.702005] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  367.716932] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  367.730444] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  367.761193] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  367.788171] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  367.799206] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  367.909576] [XMCHG_PDM] vcell[3885], fv[4450 4440], ov_cnt[0]
+[  368.111006] mt6375-chg 11280000.i2c:mt6375@34:chg: get mt6375 charger status=4 vbus = 5218
+[  368.118116] mt6375-chg 11280000.i2c:mt6375@34:chg: get mt6375 charger status=4 vbus = 5206
+[  368.128180] monitor_typec_burn get typec temp=330 otg_enable=0
+[  368.421712] [XMCHG_PDM] vcell[3885], fv[4450 4440], ov_cnt[0]
+[  368.452995] [pd_set_cap_xm] type:3 mV:8426 mA:4050 ret:25
+[  368.787852] [XMCHG_SC8551_MASTER], dump converter SC state Reg [0A] = 0x20
+# ...
+[  429.349449] [XMCHG_PDM] vcell[3842], fv[4450 4440], ov_cnt[0]
+[  429.415593] [XMCHG_SC8551_MASTER], dump converter SC state Reg [0A] = 0x20
+[  429.427661] [XMCHG_SC8551_SLAVE], dump converter SC state Reg [0A] = 0x20
+[  429.440465] ops_sc8551_get_bypass_support 1
+[  429.441565] typec_burn_get 0
+[  429.441664] [XMCHG_PDM] mt6375 vbus= 5181250, master_vbus=5238, master_ibus=3, master_vbatt=3832, slave_ibus=1, total_ibus=4, master_enable=0, slave_enable=0, cycle_count=1697
+[  429.441700] [XMCHG_PDM] soc=46, tbat = 348, vbatt=3810, ibatt=579, jeita_index=4, vbatt_step=1, ibatt_step=2, vbus_step=5, ibus_step=5, final_step=0, target_fcc=8100, sw_cv=0, charge_full=0, input_suspend=0, typec_burn=0, i2c_error_count=0, bms_slave_connect_error=0
+[  429.441728] [XMCHG_PDM] master_cp_bypass=0, slave_cp_bypass=0, bypass_enable=0, bypass_support=1, thermal_limit_fcc=12400, night_charging=0, smart_chg_status=0X0 
+[  429.441753] [XMCHG_PDM] pdm_bypass_check apdo_max_ibus=4500 target_fcc=8100 apdo_max_ibus_temp=4500
+[  429.441777] [XMCHG_PDM] pdm_bypass_check [0 , 0 , 400 , 600 ] [450, 8020, 4050 ]
+[  429.441811] [XMCHG_PDM] failed to tune VBUS to target window, exit PDM
+[  429.441831] [XMCHG_PDM] state change:PD_PM_STATE_INIT_VBUS -> PD_PM_STATE_EXIT
+[  429.444210] [XMCHG_SC8551_MASTER], dump converter SC state Reg [0A] = 0x20
+[  429.450596] [XMCHG_SC8551_SLAVE], dump converter SC state Reg [0A] = 0x20
+[  429.473539] ops_sc8551_get_bypass_support 1
+[  429.474426] typec_burn_get 0
+[  429.474491] [XMCHG_PDM] mt6375 vbus= 5206250, master_vbus=5208, master_ibus=3, master_vbatt=3827, slave_ibus=3, total_ibus=6, master_enable=0, slave_enable=0, cycle_count=1697
+[  429.474514] [XMCHG_PDM] soc=46, tbat = 348, vbatt=3810, ibatt=579, jeita_index=4, vbatt_step=1, ibatt_step=2, vbus_step=5, ibus_step=5, final_step=0, target_fcc=8100, sw_cv=0, charge_full=0, input_suspend=0, typec_burn=0, i2c_error_count=0, bms_slave_connect_error=0
+[  429.474532] [XMCHG_PDM] master_cp_bypass=0, slave_cp_bypass=0, bypass_enable=0, bypass_support=1, thermal_limit_fcc=12400, night_charging=0, smart_chg_status=0X0 
+[  429.474548] [XMCHG_PDM] pdm_bypass_check apdo_max_ibus=4500 target_fcc=8100 apdo_max_ibus_temp=4500
+[  429.474562] [XMCHG_PDM] pdm_bypass_check [0 , 0 , 400 , 600 ] [450, 8020, 4050 ]
+[  429.474592] [XMCHG_SC8551_MASTER] [ENABLE_CHARGE_PUMP] 0
+[  429.474987] [XMCHG_SC8551_MASTER] [ENABLE_CHARGE_PUMP] ret = 0
+[  429.475018] [XMCHG_SC8551_SLAVE] [ENABLE_CHARGE_PUMP] 0
+[  429.475403] [XMCHG_SC8551_SLAVE] [ENABLE_CHARGE_PUMP] ret = 0
+[  429.716102] charger_manager_get_sic_current sic_current=22000
+[  429.778034] cp_vbus_get 5190
+[  429.831084] cp_vbus_get 5190
+[  429.861132] [XMCHG_PDM] vcell[3810], fv[4450 4440], ov_cnt[0]
+[  429.915005] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  429.924340] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  429.931072] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  429.943274] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  429.955623] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  429.967743] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  429.981537] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  430.222382] mt6375-chg 11280000.i2c:mt6375@34:chg: get mt6375 charger status=4 vbus = 5156
+[  430.230056] mt6375-chg 11280000.i2c:mt6375@34:chg: get mt6375 charger status=4 vbus = 5156
+[  430.241178] monitor_typec_burn get typec temp=320 otg_enable=0
+[  430.373292] [XMCHG_PDM] vcell[3810], fv[4450 4440], ov_cnt[0]
+[  430.585214] cp_vbus_get 5235
+[  430.723813] [pd_set_cap_xm] type:3 mV:5000 mA:3000 ret:17
+[  430.755366] charger_manager_get_sic_current sic_current=22000
+[  430.885672] [XMCHG_PDM] vcell[3845], fv[4450 4440], ov_cnt[0]
+[  431.209925] charger_manager_get_sic_current sic_current=22000
+[  431.244127] [XMCHG_PDM] pdm exit vbus=5193750
+[  431.249882] [XMCHG_PDM] icl_effective_result = 3000
+[  431.268113] cp_vbus_get 5231
+[  431.276696] mt6375-chg 11280000.i2c:mt6375@34:chg: get mt6375 charger status=4 vbus = 5200
+[  431.283722] mt6375-chg 11280000.i2c:mt6375@34:chg: get mt6375 charger status=4 vbus = 5243
+[  431.289488] cp_vbus_get 5133
+[  431.290973] monitor_typec_burn get typec temp=322 otg_enable=0
+[  431.327526] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  431.336080] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  431.342379] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  431.349004] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  431.389680] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  431.397189] Vbat=3845 vbats=4035 vbus:4637 ibus:1595 I=456 T=34 uisoc:46 type:std>std pd:5 swchg_ibat:967 cv:4440000
+[  431.397284] mtk_charger_start_timer: alarm timer start:0, 441 356505563
+[  431.401536] [XMCHG_PDM] vcell[3836], fv[4450 4440], ov_cnt[0]
+[  431.403294] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  431.413860] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  431.433157] mt6375-chg 11280000.i2c:mt6375@34:chg: get mt6375 charger status=4 vbus = 4368
+[  431.478277] mt6375-chg 11280000.i2c:mt6375@34:chg: get mt6375 charger status=4 vbus = 4712
+[  431.687378] [XMCHG_SC8551_MASTER], dump converter SC state Reg [0A] = 0x20
+[  431.691855] [XMCHG_SC8551_SLAVE], dump converter SC state Reg [0A] = 0x20
+[  431.702436] ops_sc8551_get_bypass_support 1
+[  431.703246] typec_burn_get 0
+[  431.703298] [XMCHG_PDM] mt6375 vbus= 4712500, master_vbus=4706, master_ibus=3, master_vbatt=4033, slave_ibus=3, total_ibus=6, master_enable=0, slave_enable=0, cycle_count=1697
+[  431.703316] [XMCHG_PDM] soc=46, tbat = 348, vbatt=3836, ibatt=456, jeita_index=4, vbatt_step=1, ibatt_step=2, vbus_step=5, ibus_step=5, final_step=0, target_fcc=8100, sw_cv=0, charge_full=0, input_suspend=0, typec_burn=0, i2c_error_count=0, bms_slave_connect_error=0
+[  431.703330] [XMCHG_PDM] master_cp_bypass=0, slave_cp_bypass=0, bypass_enable=0, bypass_support=1, thermal_limit_fcc=12400, night_charging=0, smart_chg_status=0X0 
+[  431.703343] [XMCHG_PDM] pdm_bypass_check apdo_max_ibus=4500 target_fcc=8100 apdo_max_ibus_temp=4500
+[  431.703355] [XMCHG_PDM] pdm_bypass_check [0 , 0 , 400 , 600 ] [450, 8072, 4050 ]
+[  431.703377] [XMCHG_SC8551_MASTER] [ENABLE_CHARGE_PUMP] 0
+[  431.703698] [XMCHG_SC8551_MASTER] [ENABLE_CHARGE_PUMP] ret = 0
+[  431.703711] [XMCHG_SC8551_SLAVE] [ENABLE_CHARGE_PUMP] 0
+[  431.704027] [XMCHG_SC8551_SLAVE] [ENABLE_CHARGE_PUMP] ret = 0
+[  431.909458] [XMCHG_PDM] vcell[3836], fv[4450 4440], ov_cnt[0]
+[  432.302288] mt6375-chg 11280000.i2c:mt6375@34:chg: get mt6375 charger status=4 vbus = 4712
+[  432.310213] mt6375-chg 11280000.i2c:mt6375@34:chg: get mt6375 charger status=4 vbus = 4712
+[  432.321102] monitor_typec_burn get typec temp=323 otg_enable=0
+[  432.421724] [XMCHG_PDM] vcell[4007], fv[4450 4440], ov_cnt[0]
+[  432.596360] charger_manager_get_sic_current sic_current=22000
+[  432.647476] cp_vbus_get 4713
+[  432.676597] cp_vbus_get 4713
+[  432.796626] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  432.810627] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  432.826145] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  432.859372] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  432.877767] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  432.894449] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  432.919443] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  432.933308] [XMCHG_PDM] vcell[4007], fv[4450 4440], ov_cnt[0]
+[  432.955857] cp_vbus_get 4717
+[  433.099934] charger_manager_get_sic_current sic_current=22000
+[  433.317100] [pd_set_cap_xm] type:3 mV:5000 mA:3000 ret:25
+[  433.358423] mt6375-chg 11280000.i2c:mt6375@34:chg: get mt6375 charger status=4 vbus = 4706
+[  433.366192] mt6375-chg 11280000.i2c:mt6375@34:chg: get mt6375 charger status=4 vbus = 4712
+[  433.376463] monitor_typec_burn get typec temp=324 otg_enable=0
+[  433.445358] [XMCHG_PDM] vcell[4037], fv[4450 4440], ov_cnt[0]
+[  433.837524] [XMCHG_PDM] pdm exit vbus=4712500
+[  433.847636] [XMCHG_PDM] icl_effective_result = 3000
+[  433.961644] [XMCHG_PDM] vcell[4037], fv[4450 4440], ov_cnt[0]
+[  434.116810] charger_manager_get_sic_current sic_current=22000
+[  434.143939] cp_vbus_get 4646
+[  434.179103] cp_vbus_get 4665
+[  434.255583] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  434.276997] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  434.280649] [XMCHG_SC8551_MASTER], dump converter SC state Reg [0A] = 0x20
+[  434.285210] [XMCHG_SC8551_SLAVE], dump converter SC state Reg [0A] = 0x20
+[  434.287395] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  434.301397] ops_sc8551_get_bypass_support 1
+[  434.302217] typec_burn_get 0
+[  434.302261] [XMCHG_PDM] mt6375 vbus= 4637500, master_vbus=4646, master_ibus=3, master_vbatt=4048, slave_ibus=1, total_ibus=4, master_enable=0, slave_enable=0, cycle_count=1697
+[  434.302276] [XMCHG_PDM] soc=46, tbat = 348, vbatt=4037, ibatt=-941, jeita_index=4, vbatt_step=1, ibatt_step=2, vbus_step=5, ibus_step=5, final_step=0, target_fcc=8100, sw_cv=0, charge_full=0, input_suspend=0, typec_burn=0, i2c_error_count=0, bms_slave_connect_error=0
+[  434.302288] [XMCHG_PDM] master_cp_bypass=0, slave_cp_bypass=0, bypass_enable=0, bypass_support=1, thermal_limit_fcc=12400, night_charging=0, smart_chg_status=0X0 
+[  434.302299] [XMCHG_PDM] pdm_bypass_check apdo_max_ibus=4500 target_fcc=8100 apdo_max_ibus_temp=4500
+[  434.302309] [XMCHG_PDM] pdm_bypass_check [0 , 0 , 400 , 600 ] [450, 8474, 4050 ]
+[  434.302330] [XMCHG_SC8551_MASTER] [ENABLE_CHARGE_PUMP] 0
+[  434.302720] [XMCHG_SC8551_MASTER] [ENABLE_CHARGE_PUMP] ret = 0
+[  434.302734] [XMCHG_SC8551_SLAVE] [ENABLE_CHARGE_PUMP] 0
+[  434.302879] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  434.303075] [XMCHG_SC8551_SLAVE] [ENABLE_CHARGE_PUMP] ret = 0
+[  434.317161] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  434.329451] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  434.339469] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  434.411809] mt6375-chg 11280000.i2c:mt6375@34:chg: get mt6375 charger status=4 vbus = 4643
+[  434.418231] mt6375-chg 11280000.i2c:mt6375@34:chg: get mt6375 charger status=4 vbus = 4637
+[  434.426182] monitor_typec_burn get typec temp=325 otg_enable=0
+[  434.469428] [XMCHG_PDM] vcell[4033], fv[4450 4440], ov_cnt[0]
+[  434.985667] [XMCHG_PDM] vcell[4033], fv[4450 4440], ov_cnt[0]
+[  435.392756] cp_vbus_get 4661
+[  435.441324] mt6375-chg 11280000.i2c:mt6375@34:chg: get mt6375 charger status=4 vbus = 4637
+[  435.448939] mt6375-chg 11280000.i2c:mt6375@34:chg: get mt6375 charger status=4 vbus = 4637
+[  435.461294] monitor_typec_burn get typec temp=326 otg_enable=0
+[  435.493362] [XMCHG_PDM] vcell[4045], fv[4450 4440], ov_cnt[0]
+[  435.494699] charger_manager_get_sic_current sic_current=22000
+[  435.524613] charger_manager_get_sic_current sic_current=22000
+[  435.559755] cp_vbus_get 4657
+[  435.584858] cp_vbus_get 4650
+[  435.679715] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  435.694006] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  435.731506] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  435.746779] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  435.766555] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  435.783721] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  435.806843] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  435.940912] [pd_set_cap_xm] type:3 mV:5000 mA:3000 ret:25
+[  436.007355] [XMCHG_PDM] vcell[4045], fv[4450 4440], ov_cnt[0]
+[  436.460473] [XMCHG_PDM] pdm exit vbus=4637500
+[  436.468266] [XMCHG_PDM] icl_effective_result = 3000
+[  436.493965] mt6375-chg 11280000.i2c:mt6375@34:chg: get mt6375 charger status=4 vbus = 4650
+[  436.502297] mt6375-chg 11280000.i2c:mt6375@34:chg: get mt6375 charger status=4 vbus = 4643
+[  436.510102] monitor_typec_burn get typec temp=326 otg_enable=0
+[  436.521269] [XMCHG_PDM] vcell[4061], fv[4450 4440], ov_cnt[0]
+[  436.903555] [XMCHG_SC8551_MASTER], dump converter SC state Reg [0A] = 0x20
+[  436.908151] [XMCHG_SC8551_SLAVE], dump converter SC state Reg [0A] = 0x20
+[  436.921593] ops_sc8551_get_bypass_support 1
+[  436.922481] typec_burn_get 0
+[  436.922534] [XMCHG_PDM] mt6375 vbus= 4637500, master_vbus=4653, master_ibus=3, master_vbatt=4070, slave_ibus=1, total_ibus=4, master_enable=0, slave_enable=0, cycle_count=1697
+[  436.922550] [XMCHG_PDM] soc=46, tbat = 348, vbatt=4061, ibatt=-1143, jeita_index=4, vbatt_step=1, ibatt_step=2, vbus_step=5, ibus_step=5, final_step=0, target_fcc=8100, sw_cv=0, charge_full=0, input_suspend=0, typec_burn=0, i2c_error_count=0, bms_slave_connect_error=0
+[  436.922563] [XMCHG_PDM] master_cp_bypass=0, slave_cp_bypass=0, bypass_enable=0, bypass_support=1, thermal_limit_fcc=12400, night_charging=0, smart_chg_status=0X0 
+[  436.922576] [XMCHG_PDM] pdm_bypass_check apdo_max_ibus=4500 target_fcc=8100 apdo_max_ibus_temp=4500
+[  436.922587] [XMCHG_PDM] pdm_bypass_check [0 , 0 , 400 , 600 ] [450, 8522, 4050 ]
+[  436.922619] [XMCHG_SC8551_MASTER] [ENABLE_CHARGE_PUMP] 0
+[  436.922958] [XMCHG_SC8551_MASTER] [ENABLE_CHARGE_PUMP] ret = 0
+[  436.922976] [XMCHG_SC8551_SLAVE] [ENABLE_CHARGE_PUMP] 0
+[  436.923304] [XMCHG_SC8551_SLAVE] [ENABLE_CHARGE_PUMP] ret = 0
+[  436.990139] charger_manager_get_sic_current sic_current=22000
+[  437.035245] [XMCHG_PDM] vcell[4061], fv[4450 4440], ov_cnt[0]
+[  437.039410] cp_vbus_get 4661
+[  437.057451] cp_vbus_get 4653
+[  437.111239] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  437.125369] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  437.154664] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  437.175383] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  437.184915] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  437.195158] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  437.213520] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  437.542283] [XMCHG_PDM] vcell[4075], fv[4450 4440], ov_cnt[0]
+[  437.550820] mt6375-chg 11280000.i2c:mt6375@34:chg: get mt6375 charger status=4 vbus = 4637
+[  437.557719] mt6375-chg 11280000.i2c:mt6375@34:chg: get mt6375 charger status=4 vbus = 4637
+[  437.565584] monitor_typec_burn get typec temp=326 otg_enable=0
+[  437.727631] cp_vbus_get 4646
+[  437.932911] charger_manager_get_sic_current sic_current=22000
+[  438.053631] [XMCHG_PDM] vcell[4075], fv[4450 4440], ov_cnt[0]
+[  438.401778] charger_manager_get_sic_current sic_current=22000
+[  438.452562] cp_vbus_get 4650
+[  438.490436] cp_vbus_get 4650
+[  438.532955] [pd_set_cap_xm] type:3 mV:5000 mA:3000 ret:25
+[  438.565369] [XMCHG_PDM] vcell[4067], fv[4450 4440], ov_cnt[0]
+[  438.577817] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  438.595093] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  438.605092] mt6375-chg 11280000.i2c:mt6375@34:chg: get mt6375 charger status=4 vbus = 4637
+[  438.611086] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  438.613542] mt6375-chg 11280000.i2c:mt6375@34:chg: get mt6375 charger status=4 vbus = 4637
+[  438.625319] monitor_typec_burn get typec temp=327 otg_enable=0
+[  438.632166] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  438.647886] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  438.658161] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  438.680725] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  439.052006] [XMCHG_PDM] pdm exit vbus=4637500
+[  439.057945] [XMCHG_PDM] icl_effective_result = 3000
+[  439.077108] [XMCHG_PDM] vcell[4067], fv[4450 4440], ov_cnt[0]
+[  439.494868] [XMCHG_SC8551_MASTER], dump converter SC state Reg [0A] = 0x20
+[  439.498421] [XMCHG_SC8551_SLAVE], dump converter SC state Reg [0A] = 0x20
+[  439.509419] ops_sc8551_get_bypass_support 1
+[  439.510222] typec_burn_get 0
+[  439.510261] [XMCHG_PDM] mt6375 vbus= 4637500, master_vbus=4653, master_ibus=3, master_vbatt=4058, slave_ibus=3, total_ibus=6, master_enable=0, slave_enable=0, cycle_count=1697
+[  439.510274] [XMCHG_PDM] soc=46, tbat = 348, vbatt=4055, ibatt=-907, jeita_index=4, vbatt_step=1, ibatt_step=2, vbus_step=5, ibus_step=5, final_step=0, target_fcc=8100, sw_cv=0, charge_full=0, input_suspend=0, typec_burn=0, i2c_error_count=0, bms_slave_connect_error=0
+[  439.510285] [XMCHG_PDM] master_cp_bypass=0, slave_cp_bypass=0, bypass_enable=0, bypass_support=1, thermal_limit_fcc=12400, night_charging=0, smart_chg_status=0X0 
+[  439.510294] [XMCHG_PDM] pdm_bypass_check apdo_max_ibus=4500 target_fcc=8100 apdo_max_ibus_temp=4500
+[  439.510302] [XMCHG_PDM] pdm_bypass_check [0 , 0 , 400 , 600 ] [450, 8510, 4050 ]
+[  439.510320] [XMCHG_SC8551_MASTER] [ENABLE_CHARGE_PUMP] 0
+[  439.510637] [XMCHG_SC8551_MASTER] [ENABLE_CHARGE_PUMP] ret = 0
+[  439.510649] [XMCHG_SC8551_SLAVE] [ENABLE_CHARGE_PUMP] 0
+[  439.510979] [XMCHG_SC8551_SLAVE] [ENABLE_CHARGE_PUMP] ret = 0
+[  439.589118] [XMCHG_PDM] vcell[4055], fv[4450 4440], ov_cnt[0]
+[  439.659889] mt6375-chg 11280000.i2c:mt6375@34:chg: get mt6375 charger status=4 vbus = 4637
+[  439.665164] mt6375-chg 11280000.i2c:mt6375@34:chg: get mt6375 charger status=4 vbus = 4637
+[  439.673354] monitor_typec_burn get typec temp=327 otg_enable=0
+[  439.776130] charger_manager_get_sic_current sic_current=22000
+[  439.798505] cp_vbus_get 4661
+[  439.820292] cp_vbus_get 4653
+[  439.860031] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  439.869854] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  439.881115] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  439.887804] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  439.899014] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  439.909452] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  439.916352] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  440.101325] [XMCHG_PDM] vcell[4055], fv[4450 4440], ov_cnt[0]
+[  440.103610] cp_vbus_get 4657
+[  440.186072] charger_manager_get_sic_current sic_current=22000
+[  440.613285] [XMCHG_PDM] vcell[4030], fv[4450 4440], ov_cnt[0]
+[  440.686417] mt6375-chg 11280000.i2c:mt6375@34:chg: get mt6375 charger status=4 vbus = 4637
+[  440.696393] mt6375-chg 11280000.i2c:mt6375@34:chg: get mt6375 charger status=4 vbus = 4637
+[  440.705756] monitor_typec_burn get typec temp=327 otg_enable=0
+[  441.022197] charger_manager_get_sic_current sic_current=22000
+[  441.041997] cp_vbus_get 4650
+[  441.068829] cp_vbus_get 4657
+[  441.109901] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  441.117394] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  441.125561] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  441.129024] [pd_set_cap_xm] type:3 mV:5000 mA:3000 ret:25
+[  441.129174] [XMCHG_PDM] vcell[4030], fv[4450 4440], ov_cnt[0]
+[  441.137593] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  441.146207] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  441.154050] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  441.162106] [pd_get_pdos] tcpm_inquire_pd_source_cap is -19.
+[  441.423247] Vbat=4055 vbats=4066 vbus:4637 ibus:1602 I=-1012 T=34 uisoc:46 type:std>std pd:5 swchg_ibat:1170 cv:4440000
+[  441.423308] mtk_charger_start_timer: alarm timer start:0, 451 382531487
+[  441.461403] mt6375-chg 11280000.i2c:mt6375@34:chg: get mt6375 charger status=4 vbus = 4506
+[  441.512033] mt6375-chg 11280000.i2c:mt6375@34:chg: get mt6375 charger status=4 vbus = 4706
+[  441.637402] [XMCHG_PDM] vcell[4055], fv[4450 4440], ov_cnt[0]
+[  441.644485] [XMCHG_PDM] pdm exit vbus=4706250
+[  441.653265] [XMCHG_PDM] icl_effective_result = 3000
+[  441.741543] mt6375-chg 11280000.i2c:mt6375@34:chg: get mt6375 charger status=4 vbus = 4637
+[  441.749383] mt6375-chg 11280000.i2c:mt6375@34:chg: get mt6375 charger status=4 vbus = 4637
+[  441.757875] monitor_typec_burn get typec temp=327 otg_enable=0
+[  442.086984] [XMCHG_SC8551_MASTER], dump converter SC state Reg [0A] = 0x20
