@@ -21,7 +21,7 @@ struct replay {
 	int holds, changed, bad_up, bad_low, tune_reqs;
 	int hold_at_ms[64], nhold;
 	unsigned int max_hold_ms;	/* longest single hold */
-	unsigned long probes, drops;
+	unsigned long probes, drops, rehold;
 	/* soft resets and TUNE-ending adapter errors / flag HOLDs, with the hold state */
 	unsigned int ev_t[64];
 	int ev_hold[64], nev;
@@ -128,6 +128,7 @@ static void replay(const char *path, int on, struct replay *o, int print)
 	o->holds = (int)s.holds;	/* counts survive resets */
 	o->probes = s.probes;
 	o->drops = s.drops;
+	o->rehold = s.rehold;
 }
 
 /* Synthetic: a held source that recovers (follows the request again) is released
@@ -229,8 +230,8 @@ int main(void)
 	printf("klog_1130: %d TUNE requests, %d holds at", r.tune_reqs, r.holds);
 	for (int i = 0; i < r.nhold; i++)
 		printf(" %d", r.hold_at_ms[i]);
-	printf(" s; %d changed, %lu probes, %lu drops, longest hold %u ms\n",
-	       r.changed, r.probes, r.drops, r.max_hold_ms);
+	printf(" s; %d changed, %lu probes, %lu re-holds, %lu drops, longest hold %u ms\n",
+	       r.changed, r.probes, r.rehold, r.drops, r.max_hold_ms);
 	printf("hold at klog_1130 42612.092: %d, 42685.606: %d, 42742.527: %d, 42840.852: %d\n",
 	       hold_at(&r, 42612092), hold_at(&r, 42685606), hold_at(&r, 42742527), hold_at(&r, 42840852));
 	LE(1, r.holds, "klog_1130: the saturated TUNE sessions are held");

@@ -258,24 +258,28 @@ cpfix_pdr_step(struct cpfix_pdr *s, int on, int apdo_seen, enum cpfix_pdr_link l
  * Once that is seen, the request is held at the operating point the source
  * actually delivers (voltage gap at the onset + margin, current plateau + margin),
  * never above the vendor's own request and never below the measured point.
+ *
+ * "Visible rise": the measurement of this cycle reflects the requests accepted so
+ * far (last), not the step about to be sent, so following is judged on last - req0.
  */
 #define CPFIX_SL_STEPS 4		/* consecutive up-steps ... */
-#define CPFIX_SL_RISE_MV 200		/* ... raising the request at least this much ... */
-#define CPFIX_SL_IBUS_FLAT_MA 50	/* ... with IBUS up by no more than this, VBUS < 1/4 */
+#define CPFIX_SL_RISE_MV 150		/* ... with a visible request rise of at least this ... */
+#define CPFIX_SL_IBUS_FLAT_MA 50	/* ... IBUS up by no more than this, VBUS < 1/4 */
 #define CPFIX_SL_VBUS_NOISE_MV 60	/* VBUS sample spread in a held klog_1130 stretch: +-45 */
 #define CPFIX_SL_V_MARGIN_MV 100
 #define CPFIX_SL_I_MARGIN_MA 100
 #define CPFIX_SL_DROP_MA 100		/* IBUS this far below the plateau: release */
-#define CPFIX_SL_PROBE_MS 60000U	/* held this long: release and detect again */
+#define CPFIX_SL_PROBE_MS 60000U	/* held this long: let the vendor's step through */
+#define CPFIX_SL_PROBE_RISE_MV 100	/* probe judged once this much of it is visible */
 
-enum cpfix_sl_mode { CP_SL_FREE, CP_SL_HOLD };
+enum cpfix_sl_mode { CP_SL_FREE, CP_SL_HOLD, CP_SL_PROBE };
 
 struct cpfix_sl {
 	enum cpfix_sl_mode mode;
-	int n, req0, vbus0, ibus0, peak;	/* current streak of up-steps */
-	int gap, hold_mv, plateau;		/* HOLD */
+	int n, req0, vbus0, ibus0, peak;	/* streak of up-steps (FREE) or the probe */
+	int gap, hold_mv, plateau;		/* HOLD / PROBE */
 	unsigned int since;			/* HOLD start, ms (wrapping) */
-	unsigned long holds, probes, drops;
+	unsigned long holds, probes, rehold, drops;
 };
 
 static inline void cpfix_sl_reset(struct cpfix_sl *s)
@@ -294,61 +298,94 @@ static inline int cpfix_min(int a, int b)
 	return a < b ? a : b;
 }
 
+/* The source followed the visible request rise, or delivered more current. */
+static inline int cpfix_sl_followed(const struct cpfix_sl *s, int last, int vbus, int ibus)
+{
+	int dv = vbus - s->vbus0;
+
+	return (dv >= CPFIX_SL_VBUS_NOISE_MV && dv * 4 >= last - s->req0) ||
+		ibus - s->ibus0 > CPFIX_SL_IBUS_FLAT_MA;
+}
+
+static inline void cpfix_sl_mark(struct cpfix_sl *s, int last, int vbus, int ibus)
+{
+	s->req0 = last;
+	s->vbus0 = vbus;
+	s->ibus0 = ibus;
+	s->peak = ibus;
+	s->n = 1;
+}
+
+/* Request of a HOLD cycle; the held point only moves up with the measurement. */
+static inline void cpfix_sl_held(struct cpfix_sl *s, int req, int ma, int vbus, int ibus,
+				 int *out_mv, int *out_ma)
+{
+	s->plateau = cpfix_max(s->plateau, ibus);
+	s->hold_mv = cpfix_max(s->hold_mv, vbus + s->gap + CPFIX_SL_V_MARGIN_MV);
+	*out_mv = cpfix_min(req, s->hold_mv);
+	*out_ma = cpfix_min(ma, s->plateau + CPFIX_SL_I_MARGIN_MA);
+}
+
 /*
  * One TUNE request. req/ma: what the vendor is about to request; last: the last
  * accepted request (pdm+0x28c); vbus/ibus: master_cp_vbus and total_ibus of this
  * cycle. *out_mv / *out_ma: the request to send, never above req / ma.
+ *   FREE  -> HOLD   CPFIX_SL_STEPS up-steps, visible rise >= CPFIX_SL_RISE_MV, not followed
+ *   HOLD  -> PROBE  after CPFIX_SL_PROBE_MS: this one vendor step goes out unchanged
+ *   PROBE -> FREE   the source followed the probe, or the vendor no longer steps up
+ *   PROBE -> HOLD   CPFIX_SL_PROBE_RISE_MV of the probe visible (or STEPS steps), not followed
+ *   HOLD/PROBE -> FREE  IBUS CPFIX_SL_DROP_MA below the plateau
  */
 static inline void cpfix_sl_step(struct cpfix_sl *s, int on, int req, int ma, int last,
 				 int vbus, int ibus, unsigned int now_ms, int *out_mv, int *out_ma)
 {
-	int rise;
-
 	*out_mv = req;
 	*out_ma = ma;
 	if (!on) {
 		cpfix_sl_reset(s);
 		return;
 	}
+	if (s->mode != CP_SL_FREE && ibus < s->plateau - CPFIX_SL_DROP_MA) {
+		s->drops++;			/* less delivered than held for: give it back */
+		cpfix_sl_reset(s);
+		return;
+	}
 	if (s->mode == CP_SL_HOLD) {
-		if (now_ms - s->since >= CPFIX_SL_PROBE_MS) {
-			s->probes++;		/* the vendor's step goes out; detect again */
+		if (now_ms - s->since < CPFIX_SL_PROBE_MS) {
+			cpfix_sl_held(s, req, ma, vbus, ibus, out_mv, out_ma);
+			return;
+		}
+		s->probes++;
+		s->mode = CP_SL_PROBE;
+		cpfix_sl_mark(s, last, vbus, ibus);
+		return;				/* the vendor's request goes out */
+	}
+	if (s->mode == CP_SL_PROBE) {
+		if (req <= last || cpfix_sl_followed(s, last, vbus, ibus)) {
 			cpfix_sl_reset(s);
 			return;
 		}
-		if (ibus < s->plateau - CPFIX_SL_DROP_MA) {
-			s->drops++;		/* less delivered than held for: give it back */
-			cpfix_sl_reset(s);
+		s->n++;
+		if (last - s->req0 < CPFIX_SL_PROBE_RISE_MV && s->n < CPFIX_SL_STEPS)
 			return;
-		}
-		s->plateau = cpfix_max(s->plateau, ibus);
-		s->hold_mv = cpfix_max(s->hold_mv, vbus + s->gap + CPFIX_SL_V_MARGIN_MV);
-		*out_mv = cpfix_min(req, s->hold_mv);
-		*out_ma = cpfix_min(ma, s->plateau + CPFIX_SL_I_MARGIN_MA);
+		s->rehold++;
+		s->mode = CP_SL_HOLD;
+		s->since = now_ms;
+		cpfix_sl_held(s, req, ma, vbus, ibus, out_mv, out_ma);
 		return;
 	}
 	if (req <= last) {			/* not an up-step: no streak */
 		s->n = 0;
 		return;
 	}
-	if (s->n) {
-		rise = req - s->req0;
-		/* the source followed (or delivered more): restart the streak here.
-		 * A VBUS rise within the ADC/ripple noise is not evidence of following. */
-		if ((vbus - s->vbus0 >= CPFIX_SL_VBUS_NOISE_MV && (vbus - s->vbus0) * 4 >= rise) ||
-		    ibus - s->ibus0 > CPFIX_SL_IBUS_FLAT_MA)
-			s->n = 0;
-	}
-	if (!s->n) {
-		s->req0 = last;
-		s->vbus0 = vbus;
-		s->ibus0 = ibus;
-		s->peak = ibus;
+	if (!s->n || cpfix_sl_followed(s, last, vbus, ibus)) {
+		cpfix_sl_mark(s, last, vbus, ibus);
+		return;
 	}
 	s->n++;
 	s->peak = cpfix_max(s->peak, ibus);
-	rise = req - s->req0;
-	if (s->n < CPFIX_SL_STEPS || rise < CPFIX_SL_RISE_MV || (vbus - s->vbus0) * 4 >= rise)
+	if (s->n < CPFIX_SL_STEPS || last - s->req0 < CPFIX_SL_RISE_MV ||
+	    (vbus - s->vbus0) * 4 >= last - s->req0)
 		return;
 	s->mode = CP_SL_HOLD;
 	s->holds++;
@@ -356,8 +393,7 @@ static inline void cpfix_sl_step(struct cpfix_sl *s, int on, int req, int ma, in
 	s->gap = cpfix_max(s->req0 - s->vbus0, 0);
 	s->plateau = s->peak;
 	s->hold_mv = cpfix_max(s->req0, vbus + s->gap) + CPFIX_SL_V_MARGIN_MV;
-	*out_mv = cpfix_min(req, s->hold_mv);
-	*out_ma = cpfix_min(ma, s->plateau + CPFIX_SL_I_MARGIN_MA);
+	cpfix_sl_held(s, req, ma, vbus, ibus, out_mv, out_ma);
 }
 
 static inline int cpfix_streq(const char *a, const char *b)

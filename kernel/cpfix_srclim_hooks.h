@@ -25,7 +25,7 @@ static int cpfix_pre_p12_request(struct kprobe *p, struct pt_regs *r)
 	unsigned long irq, base = r->regs[19];
 	bool on = cpfix_on(p);
 	int mv = (int)r->regs[20], ma = (int)r->regs[21], omv, oma, vbus, ibus;
-	enum cpfix_sl_mode was;
+	enum cpfix_sl_mode was, now;
 
 	if (!READ_ONCE(cpfix_armed))
 		return 0;
@@ -41,12 +41,17 @@ static int cpfix_pre_p12_request(struct kprobe *p, struct pt_regs *r)
 	cp_sl.last_out_ma = oma;
 	cp_sl.last_vbus = vbus;
 	cp_sl.last_ibus = ibus;
+	now = cp_sl.s.mode;
 	raw_spin_unlock_irqrestore(&cp_sl_lock, irq);
-	if (was != CP_SL_HOLD && cp_sl.s.mode == CP_SL_HOLD)
+	/* transitions only: a few lines per TUNE session at most */
+	if (was == CP_SL_FREE && now == CP_SL_HOLD)
 		pr_info("source_limit: source stopped following at vbus %d ibus %d: request %d/%d -> %d/%d\n",
 			vbus, ibus, mv, ma, omv, oma);
-	else if (was == CP_SL_HOLD && cp_sl.s.mode != CP_SL_HOLD)
-		pr_info("source_limit: released (probe or IBUS drop) at vbus %d ibus %d\n", vbus, ibus);
+	else if (was == CP_SL_PROBE && now == CP_SL_HOLD)
+		pr_info("source_limit: probe not followed, held again at %d/%d\n", omv, oma);
+	else if (was != CP_SL_FREE && now == CP_SL_FREE)
+		pr_info("source_limit: released at vbus %d ibus %d (source followed, vendor stepped down, or IBUS drop)\n",
+			vbus, ibus);
 	if (omv != mv)
 		set_w(r, 20, omv);
 	if (oma != ma)
@@ -64,7 +69,8 @@ static void cpfix_sl_forget(void)
 	raw_spin_unlock_irqrestore(&cp_sl_lock, irq);
 }
 
-/* on mode streak hold_mv cap_ma holds probes drops, then the last request seen */
+/* on hold mode(0 free 1 hold 2 probe) streak hold_mv cap_ma held_ms holds probes
+ * rehold drops, then the last request seen and what was sent */
 static ssize_t source_limit_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
 {
 	unsigned long irq;
@@ -77,11 +83,11 @@ static ssize_t source_limit_show(struct kobject *kobj, struct kobj_attribute *at
 	vbus = cp_sl.last_vbus; ibus = cp_sl.last_ibus;
 	raw_spin_unlock_irqrestore(&cp_sl_lock, irq);
 	return scnprintf(buf, PAGE_SIZE,
-			 "on=%d hold=%d streak=%d hold_mv=%d cap_ma=%d held_ms=%ld holds=%lu probes=%lu "
-			 "drops=%lu last_req=%d/%d sent=%d/%d vbus=%d ibus=%d\n",
-			 READ_ONCE(cp_enable) && READ_ONCE(cp_source_limit), s.mode == CP_SL_HOLD, s.n,
-			 s.mode == CP_SL_HOLD ? s.hold_mv : 0,
-			 s.mode == CP_SL_HOLD ? s.plateau + CPFIX_SL_I_MARGIN_MA : 0,
+			 "on=%d hold=%d mode=%d streak=%d hold_mv=%d cap_ma=%d held_ms=%ld holds=%lu "
+			 "probes=%lu rehold=%lu drops=%lu last_req=%d/%d sent=%d/%d vbus=%d ibus=%d\n",
+			 READ_ONCE(cp_enable) && READ_ONCE(cp_source_limit), s.mode == CP_SL_HOLD, s.mode,
+			 s.n, s.mode != CP_SL_FREE ? s.hold_mv : 0,
+			 s.mode != CP_SL_FREE ? s.plateau + CPFIX_SL_I_MARGIN_MA : 0,
 			 s.mode == CP_SL_HOLD ? (long)(jiffies_to_msecs(jiffies) - s.since) : -1L,
-			 s.holds, s.probes, s.drops, req, ma, omv, oma, vbus, ibus);
+			 s.holds, s.probes, s.rehold, s.drops, req, ma, omv, oma, vbus, ibus);
 }
