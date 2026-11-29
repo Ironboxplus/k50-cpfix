@@ -262,6 +262,7 @@ cpfix_pdr_step(struct cpfix_pdr *s, int on, int apdo_seen, enum cpfix_pdr_link l
 #define CPFIX_SL_STEPS 4		/* consecutive up-steps ... */
 #define CPFIX_SL_RISE_MV 200		/* ... raising the request at least this much ... */
 #define CPFIX_SL_IBUS_FLAT_MA 50	/* ... with IBUS up by no more than this, VBUS < 1/4 */
+#define CPFIX_SL_VBUS_NOISE_MV 60	/* VBUS sample spread in a held klog_1130 stretch: +-45 */
 #define CPFIX_SL_V_MARGIN_MV 100
 #define CPFIX_SL_I_MARGIN_MA 100
 #define CPFIX_SL_DROP_MA 100		/* IBUS this far below the plateau: release */
@@ -332,8 +333,10 @@ static inline void cpfix_sl_step(struct cpfix_sl *s, int on, int req, int ma, in
 	}
 	if (s->n) {
 		rise = req - s->req0;
-		/* the source followed (or delivered more): restart the streak here */
-		if ((vbus - s->vbus0) * 4 >= rise || ibus - s->ibus0 > CPFIX_SL_IBUS_FLAT_MA)
+		/* the source followed (or delivered more): restart the streak here.
+		 * A VBUS rise within the ADC/ripple noise is not evidence of following. */
+		if ((vbus - s->vbus0 >= CPFIX_SL_VBUS_NOISE_MV && (vbus - s->vbus0) * 4 >= rise) ||
+		    ibus - s->ibus0 > CPFIX_SL_IBUS_FLAT_MA)
 			s->n = 0;
 	}
 	if (!s->n) {
@@ -345,7 +348,7 @@ static inline void cpfix_sl_step(struct cpfix_sl *s, int on, int req, int ma, in
 	s->n++;
 	s->peak = cpfix_max(s->peak, ibus);
 	rise = req - s->req0;
-	if (s->n < CPFIX_SL_STEPS || rise < CPFIX_SL_RISE_MV)
+	if (s->n < CPFIX_SL_STEPS || rise < CPFIX_SL_RISE_MV || (vbus - s->vbus0) * 4 >= rise)
 		return;
 	s->mode = CP_SL_HOLD;
 	s->holds++;

@@ -22,7 +22,19 @@ struct replay {
 	int hold_at_ms[64], nhold;
 	unsigned int max_hold_ms;	/* longest single hold */
 	unsigned long probes, drops;
+	/* soft resets and TUNE-ending adapter errors / flag HOLDs, with the hold state */
+	unsigned int ev_t[64];
+	int ev_hold[64], nev;
 };
+
+/* hold state recorded at the event at t (ms), -1 if no such event */
+static int hold_at(const struct replay *o, unsigned int t)
+{
+	for (int i = 0; i < o->nev; i++)
+		if (o->ev_t[i] == t)
+			return o->ev_hold[i];
+	return -1;
+}
 
 static int in_hold_at(const char *name, unsigned int t, const struct cpfix_sl *s)
 {
@@ -64,6 +76,11 @@ static void replay(const char *path, int on, struct replay *o, int print)
 			break;
 		case 'E':
 			sscanf(line, "E,%u,%31[^,\n]", &t, kind);
+			if ((!strcmp(kind, "sreset_recv") || !strcmp(kind, "adapter_error") ||
+			     !strcmp(kind, "flag_hold")) && o->nev < 64) {
+				o->ev_t[o->nev] = t;
+				o->ev_hold[o->nev++] = s.mode == CP_SL_HOLD;
+			}
 			if (print && (!strcmp(kind, "sreset_recv") || !strcmp(kind, "hreset") ||
 				      !strcmp(kind, "flag_hold") || !strcmp(kind, "adapter_error")))
 				printf("  %s %u.%03u %-13s tune=%d hold=%d hold_mv=%d cap_ma=%d vbus=%d ibus=%d\n",
@@ -214,6 +231,8 @@ int main(void)
 		printf(" %d", r.hold_at_ms[i]);
 	printf(" s; %d changed, %lu probes, %lu drops, longest hold %u ms\n",
 	       r.changed, r.probes, r.drops, r.max_hold_ms);
+	printf("hold at klog_1130 42612.092: %d, 42685.606: %d, 42742.527: %d, 42840.852: %d\n",
+	       hold_at(&r, 42612092), hold_at(&r, 42685606), hold_at(&r, 42742527), hold_at(&r, 42840852));
 	LE(1, r.holds, "klog_1130: the saturated TUNE sessions are held");
 	EQ(r.bad_up, 0, "klog_1130: never above the vendor request");
 	EQ(r.bad_low, 0, "klog_1130: never below the measured operating point + margin");
@@ -226,6 +245,11 @@ int main(void)
 	LE(10, r.tune_reqs, "135 W: TUNE requests replayed");
 	EQ(r.holds, 0, "135 W source follows: no hold");
 	EQ(r.changed, 0, "135 W: every request unchanged");
+
+	replay("tests/fixtures/traces/klog_live_1129.csv", 1, &r, 1);
+	printf("klog_live_1129: %d TUNE requests, %d holds, %d changed\n", r.tune_reqs, r.holds, r.changed);
+	EQ(r.bad_up + r.bad_low, 0, "klog_live 11-29: invariants");
+	printf("hold at 11-29 Event A 180.165: %d, Event B 359.213: %d\n", hold_at(&r, 180165), hold_at(&r, 359213));
 
 	replay("tests/fixtures/traces/event_a_1129.csv", 1, &r, 1);
 	EQ(r.bad_up + r.bad_low, 0, "Event A 11-29: invariants");
