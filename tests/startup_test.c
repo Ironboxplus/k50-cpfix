@@ -84,6 +84,30 @@ static void test_events_20261129(void)
 	EQ(cpfix_start_decide(&s), CP_START_RECOVER, "Event B: failed request in INIT_VBUS");
 }
 
+/* 2026-11-30 (0.2.35 log): TUNE at about 8.7 V / 2.26 A with both pumps 0x04. The
+ * sample values other than the converter status are approximations of that log. */
+static void test_events_20261130(void)
+{
+	struct cpfix_start_sample s = event_a_after_sreset();
+
+	s.vbus = 8700; s.request = 9054;
+	/* (A) ret 11 tolerated by P11b: S12 recorded 4, P11b cleared it */
+	s.request_failed = cpfix_start_pd_failed(4, 1);
+	EQ(cpfix_start_decide(&s), CP_START_KEEP, "(A) tolerated sent soft reset is not a failed setpoint");
+	s.request_failed = cpfix_start_pd_failed(4, 0);
+	EQ(cpfix_start_decide(&s), CP_START_RECOVER, "(A) the same without P11b recovers");
+	/* (B) the cycle whose pdm_check_condition skips the flag HOLD: the last request
+	 * returned 0 and the contract is back, so the guard keeps TUNE */
+	s.request_failed = cpfix_start_pd_failed(0, 0);
+	EQ(cpfix_start_decide(&s), CP_START_KEEP, "(B) guard keeps TUNE in the P11c cycle");
+	EQ(cpfix_start_healthy(&s), 1, "(B) still healthy switching");
+	/* P11c never hides a converter fault: the guard decides at S6, before the check */
+	s.converter[0] = 0x10;
+	EQ(cpfix_start_decide(&s), CP_START_RECOVER, "(B) ERRORHI in the same cycle");
+	s.converter[0] = 0x04; s.pd_type = 0;
+	EQ(cpfix_start_decide(&s), CP_START_RECOVER, "(B) PD not back: guard recovers");
+}
+
 /*
  * Event B with startup_guard=1 (or 0) and the PD recovery backstop running side by
  * side, 20 min from the TCPM hard reset at 359.598 s. PE not ready from 361.022 s;
@@ -271,6 +295,7 @@ int main(void)
 		   i, "comparison operands reach the intended vendor branch %d", i);
 	}
 	test_events_20261129();
+	test_events_20261130();
 	test_guard_backstop();
 	return check_report();
 }

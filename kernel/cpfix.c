@@ -35,6 +35,22 @@ struct votable;
 struct votable *find_votable(const char *name);
 int vote(struct votable *votable, const char *client_str, bool enabled, int val);
 int get_effective_result(struct votable *votable);
+/* mtk_charger_framework: the pd_soft_reset flag pd_cp_manager clears on its EXIT path */
+void set_soft_reset_status(int status);
+
+/* tcpc_class exports, prototypes as tcpm.h declares them; CRCs in device/tcpc_class.symvers */
+struct tcpc_device;
+struct tcp_dpm_event_cb_data;
+struct tcpc_device *tcpc_dev_get_by_name(const char *name);
+uint8_t tcpm_inquire_typec_attach_state(struct tcpc_device *tcpc);
+uint8_t tcpm_inquire_pd_pe_ready(struct tcpc_device *tcpc);
+bool tcpm_inquire_pd_connected(struct tcpc_device *tcpc);
+uint8_t tcpm_inquire_pd_state_curr(struct tcpc_device *tcpc);
+int tcpm_dpm_pd_hard_reset(struct tcpc_device *tcpc, const struct tcp_dpm_event_cb_data *cb_data);
+
+/* Set once by the poll (process context); the P11c probe reads it with READ_ONCE.
+ * tcpc_dev_get_by_name keeps a device reference, as for mtk_pd_adapter; never dropped. */
+static struct tcpc_device *cpfix_tcpc;
 
 #define CPFIX_USER_VOTER "CPFIX_USER_VOTER"
 #define PDPM_DT_HIGH_SOC 0x1c0		/* struct usbpd_pm: DT high_soc (u32) */
@@ -376,10 +392,11 @@ static ssize_t patches_show(struct kobject *kobj, struct kobj_attribute *attr, c
 
 		if (pt->id[0] == 'S' && READ_ONCE(cp_enable) && !READ_ONCE(cp_startup_guard))
 			point_state = "observe";
-		/* P11a only records; P11b changes W0 only with a soft-reset budget */
+		/* P11a only records; P11b/P11c change a register only with a soft-reset budget */
 		if (pt->handler == cpfix_pre_p11_capture && READ_ONCE(cp_enable))
 			point_state = "observe";
-		if (pt->handler == cpfix_pre_p11_tune_failed && READ_ONCE(cp_enable) &&
+		if ((pt->handler == cpfix_pre_p11_tune_failed ||
+		     pt->handler == cpfix_pre_p11c_flag_hold) && READ_ONCE(cp_enable) &&
 		    !READ_ONCE(cp_sreset_limit))
 			point_state = "observe";
 
@@ -523,6 +540,8 @@ static void __exit cpfix_exit(void)
 	cancel_delayed_work_sync(&cpfix_work);
 	/* the poll queues the hard reset; it is stopped, so this one is the last */
 	cancel_work_sync(&cpfix_pdr_work);
+	/* queued only by the P11c probe, unregistered above; a queued clear still runs */
+	flush_work(&cpfix_sreset_clear_work);
 	if (cpfix_cap_applied)
 		vote(cpfix_fcc, CPFIX_USER_VOTER, false, 0);
 

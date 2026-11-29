@@ -1,14 +1,17 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
- * Included by cpfix.c after cpfix_startup_hooks.h. P11: a received PD soft reset
- * during TUNE is retried in TUNE instead of ending the charge-pump session.
+ * Included by cpfix.c after cpfix_startup_hooks.h. P11: a PD soft reset during
+ * TUNE is retried in TUNE instead of ending the charge-pump session.
  *
  * mtk_pd_adapter folds every TCPM failure except REJECT / INVALID_REQUEST into
  * MTK_ADAPTER_ERROR, on which the vendor TUNE disables both pumps and requests
  * 5 V. P11a keeps the raw tcp_dpm_return_code of the same call; P11b, at the
- * vendor's own failed-request branch, turns only a matching received soft reset
- * into the result the vendor already handles by staying in TUNE without storing
- * the setpoint. No PD calls, I2C or sleeps in probe context.
+ * vendor's own failed-request branch, turns only a matching soft reset (received
+ * 12 or sent 11) into the result the vendor already handles by staying in TUNE
+ * without storing the setpoint. P11c skips the HOLD the vendor's pd_soft_reset
+ * flag forces on the next cycle while the contract is back. Probe context reads
+ * tcpc_class bytes only; the flag is cleared from a work item, with the same
+ * set_soft_reset_status(0) the vendor EXIT path calls. No I2C or sleeps in probes.
  */
 
 static DEFINE_RAW_SPINLOCK(cp_pd_lock);
@@ -21,7 +24,16 @@ static struct {
 	unsigned long tolerated, exits;
 	unsigned long last_jiffies;
 	int last_mv;
+	/* P11c */
+	bool unlinked;			/* P11b tolerated a soft reset, flag HOLD not seen yet */
+	unsigned long unlinked_stamp;
+	bool clear_pending;		/* cpfix_sreset_clear_work queued, flag not yet cleared */
+	unsigned long flag_tolerated, flag_exits, flag_clears;
 } cp_pd;
+
+/* The P11b tolerance and the flag HOLD it causes on the next PDM cycle (~0.6 s in
+ * the 2026-11-30 log) are one soft reset; after this long they are separate. */
+#define CPFIX_SRESET_LINK_MS 5000
 
 /* P11a mtk_pd_adapter:pd_set_cap_xm+0x10c `mov w22,w0`: W0 is the TCPM result of
  * all three call paths, W21 type, W20 mV, W19 mA (the function's own copies). */
@@ -69,8 +81,9 @@ static int cpfix_pre_p11_tune_failed(struct kprobe *p, struct pt_regs *r)
 		cp_pd.tolerated++;
 		cp_pd.last_jiffies = jiffies;
 		cp_pd.last_mv = (int)r->regs[20];
-	} else if (on && c.valid && c.code == CPFIX_DPM_RET_DROP_RECV_SRESET &&
-		   ret == CPFIX_ADAPTER_ERROR) {
+		cp_pd.unlinked = true;
+		cp_pd.unlinked_stamp = jiffies;
+	} else if (on && c.valid && cpfix_sreset_code(c.code) && ret == CPFIX_ADAPTER_ERROR) {
 		cp_pd.exits++;
 	}
 	raw_spin_unlock_irqrestore(&cp_pd_lock, irq);
@@ -85,6 +98,63 @@ static int cpfix_pre_p11_tune_failed(struct kprobe *p, struct pt_regs *r)
 	return 0;
 }
 
+/* Process context: the vendor setter only stores the byte and may printk. A soft
+ * reset notified between the P11c hit and this call is cleared too (ms window);
+ * it was renegotiated like the one being cleared. */
+static void cpfix_sreset_clear_fn(struct work_struct *work)
+{
+	unsigned long irq;
+
+	set_soft_reset_status(0);
+	raw_spin_lock_irqsave(&cp_pd_lock, irq);
+	cp_pd.clear_pending = false;
+	cp_pd.flag_clears++;
+	raw_spin_unlock_irqrestore(&cp_pd_lock, irq);
+}
+static DECLARE_WORK(cpfix_sreset_clear_work, cpfix_sreset_clear_fn);
+
+/* P11c pd_cp_manager:pdm_check_condition+0xb8 `cbz w9`: W9 is the pd_soft_reset
+ * byte the PDM cached this cycle (pdm+0x232), X19 the pdm. Nonzero returns HOLD
+ * before every other check; zero falls through to all of them. */
+static int cpfix_pre_p11c_flag_hold(struct kprobe *p, struct pt_regs *r)
+{
+	struct tcpc_device *tcpc = READ_ONCE(cpfix_tcpc);
+	unsigned long irq, base = r->regs[19];
+	bool on = cpfix_on(p), queue = false;
+	int state, pd_type, contract = 0, linked, tolerate;
+
+	if (!READ_ONCE(cpfix_armed) || !(u8)r->regs[9])
+		return 0;
+	state = cp_start_int(base, 0x218);
+	pd_type = cp_start_int(base, 0x220);
+	/* single byte loads of struct tcpc_device, no lock or sleep */
+	if (tcpc)
+		contract = cpfix_pe_contract(tcpm_inquire_typec_attach_state(tcpc),
+					     tcpm_inquire_pd_pe_ready(tcpc),
+					     tcpm_inquire_pd_state_curr(tcpc));
+	raw_spin_lock_irqsave(&cp_pd_lock, irq);
+	linked = cp_pd.clear_pending ||
+		(cp_pd.unlinked &&
+		 time_before_eq(jiffies, cp_pd.unlinked_stamp + msecs_to_jiffies(CPFIX_SRESET_LINK_MS)));
+	tolerate = cpfix_p11c_tolerate(on, READ_ONCE(cp_sreset_limit), 1, state, pd_type, contract,
+				       linked, &cp_pd.hist, jiffies_to_msecs(jiffies));
+	if (tolerate) {
+		cp_pd.unlinked = false;
+		cp_pd.flag_tolerated++;
+		queue = !cp_pd.clear_pending;
+		cp_pd.clear_pending = true;
+	} else if (on && state == CPFIX_PDM_TUNE) {
+		cp_pd.flag_exits++;
+	}
+	raw_spin_unlock_irqrestore(&cp_pd_lock, irq);
+	if (!tolerate)
+		return 0;
+	set_w(r, 9, 0);
+	if (queue)
+		queue_work(system_wq, &cpfix_sreset_clear_work);
+	return 0;
+}
+
 /* Called from the S14 detach observer: a new connection has its own budget. */
 static void cpfix_sreset_forget(void)
 {
@@ -93,13 +163,15 @@ static void cpfix_sreset_forget(void)
 	raw_spin_lock_irqsave(&cp_pd_lock, irq);
 	cp_pd.cap.valid = 0;
 	cp_pd.hist.n = 0;
+	cp_pd.unlinked = false;
 	raw_spin_unlock_irqrestore(&cp_pd_lock, irq);
 }
 
-/* limit window_ms in_window tolerated exits last_code last_mv last_age_ms */
+/* limit window_ms in_window tolerated exits last_code last_mv last_age_ms,
+ * then the P11c flag HOLDs skipped / left to the vendor in TUNE / flag clears */
 static ssize_t softreset_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
 {
-	unsigned long irq, tolerated, exits, last;
+	unsigned long irq, tolerated, exits, last, ftol, fexit, fclr;
 	unsigned int now = jiffies_to_msecs(jiffies);
 	int i, recent = 0, code, mv;
 
@@ -112,10 +184,15 @@ static ssize_t softreset_show(struct kobject *kobj, struct kobj_attribute *attr,
 	last = cp_pd.last_jiffies;
 	code = cp_pd.last_code;
 	mv = cp_pd.last_mv;
+	ftol = cp_pd.flag_tolerated;
+	fexit = cp_pd.flag_exits;
+	fclr = cp_pd.flag_clears;
 	raw_spin_unlock_irqrestore(&cp_pd_lock, irq);
 	return scnprintf(buf, PAGE_SIZE,
 			 "limit=%d window_ms=%u in_window=%d tolerated=%lu exits=%lu "
-			 "last_pd_code=%d last_tolerated_mv=%d last_tolerated_age_ms=%ld\n",
+			 "last_pd_code=%d last_tolerated_mv=%d last_tolerated_age_ms=%ld "
+			 "flag_tolerated=%lu flag_exits=%lu flag_clears=%lu\n",
 			 READ_ONCE(cp_sreset_limit), CPFIX_SRESET_WINDOW_MS, recent, tolerated, exits,
-			 code, mv, tolerated ? (long)jiffies_to_msecs(jiffies - last) : -1L);
+			 code, mv, tolerated ? (long)jiffies_to_msecs(jiffies - last) : -1L,
+			 ftol, fexit, fclr);
 }

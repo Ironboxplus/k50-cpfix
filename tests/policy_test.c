@@ -244,7 +244,7 @@ static void test_sreset(void)
 	struct cpfix_pd_capture b = { 1, CPFIX_PD_APDO, 10085, 4500, 12 };	/* 359.213598 */
 	struct cpfix_pd_capture c;
 	struct cpfix_sreset_hist h = { { 0 }, 0 };
-	static const int other[] = { 0, 10, 11, 13, 14, 17, 21, 22, 25, -4, -16 };
+	static const int other[] = { 0, 10, 13, 14, 17, 21, 22, 25, -4, -16 };
 	unsigned int i, t0 = 180165, t1 = 359213;
 
 	EQ(cpfix_p11_tolerate(1, 3, 4, &a, 9458, 4500, &h, t0), 1, "Event A: soft reset kept in TUNE");
@@ -297,6 +297,86 @@ static void test_sreset(void)
 	EQ(cpfix_p11_tolerate(1, 3, 4, &a, 9438, 4500, &h, 1000), 0, "capture of another voltage");
 	EQ(cpfix_p11_tolerate(1, 3, 4, &a, 9458, 4050, &h, 1000), 0, "capture of another current");
 	EQ(h.n, 0, "negative controls recorded nothing");
+}
+
+/*
+ * 2026-11-30 device log (0.2.35, same 20 W PPS charger, about 2.26 A / 8.7 V, both
+ * pumps 0x04). (A) 42685.6 s and 42742.5 s: "[pd_set_cap_xm] type:3 mV:9074 mA:4500
+ * ret:11" (the phone sent Soft_Reset), contract back 45 ms later. (B) request ret 0 at
+ * 42840.239, "tcpc received soft reset." 42840.852, contract back 42840.885, then
+ * 42841.4928 "PDM_SM_HOLD state = 3, pd_soft_reset=1" -> TUNE->EXIT. (C) 42612.09:
+ * received soft reset, Hard Reset 7 ms later, TYPEC_ONLY until replug.
+ */
+static void test_sreset_20261130(void)
+{
+	struct cpfix_pd_capture a = { 1, CPFIX_PD_APDO, 9074, 4500, CPFIX_DPM_RET_DROP_SENT_SRESET };
+	struct cpfix_pd_capture c;
+	struct cpfix_sreset_hist h = { { 0 }, 0 };
+	int ready = cpfix_pe_contract(CPFIX_TYPEC_ATTACHED_SNK, 1, CPFIX_PE_SNK_READY);
+	static const int states[] = { 0, 1, 2, 4, 5 }, types[] = { 0, 1, 2, 3, 5 };
+	unsigned int i;
+
+	EQ(ready, 1, "attached sink, PE ready, SNK_READY");
+	/* (A) both sent soft resets kept in TUNE, 57 s apart */
+	EQ(cpfix_p11_tolerate(1, 3, 4, &a, 9074, 4500, &h, 42685600), 1, "(A) 1st ret 11 kept in TUNE");
+	EQ(cpfix_p11_tolerate(1, 3, 4, &a, 9074, 4500, &h, 42742500), 1, "(A) 2nd ret 11 kept in TUNE");
+	/* (B) 99 s after the 2nd: the 1st has left the window, so this is the 2nd of 3 */
+	EQ(cpfix_p11c_tolerate(1, 3, 1, CPFIX_PDM_TUNE, CPFIX_PDM_PD_APDO, ready, 0, &h, 42841493), 1,
+	   "(B) flag HOLD skipped with the contract back");
+	EQ(h.n, 3, "(B) recorded in the shared budget");
+	/* one more within 120 s of the last two: the vendor HOLD -> EXIT */
+	EQ(cpfix_p11c_tolerate(1, 3, 1, CPFIX_PDM_TUNE, CPFIX_PDM_PD_APDO, ready, 0, &h, 42850000), 0,
+	   "3rd soft reset in 120 s goes to the vendor");
+	EQ(cpfix_p11_tolerate(1, 3, 4, &a, 9074, 4500, &h, 42860000), 0, "and so does a ret 11 after it");
+
+	/* shared budget: P11b and P11c count together; a linked HOLD is not counted twice */
+	h.n = 0;
+	c = a; c.code = CPFIX_DPM_RET_DROP_RECV_SRESET;
+	EQ(cpfix_p11_tolerate(1, 3, 4, &c, 9074, 4500, &h, 1000), 1, "P11b ret 12");
+	EQ(cpfix_p11c_tolerate(1, 3, 1, CPFIX_PDM_TUNE, CPFIX_PDM_PD_APDO, ready, 1, &h, 1600), 1,
+	   "the flag HOLD of the same soft reset");
+	EQ(h.n, 1, "linked HOLD not counted");
+	EQ(cpfix_p11c_tolerate(1, 3, 1, CPFIX_PDM_TUNE, CPFIX_PDM_PD_APDO, ready, 0, &h, 30000), 1,
+	   "a new asynchronous soft reset: 2nd");
+	EQ(cpfix_p11c_tolerate(1, 3, 1, CPFIX_PDM_TUNE, CPFIX_PDM_PD_APDO, ready, 0, &h, 60000), 0,
+	   "3rd in window: vendor");
+	EQ(cpfix_p11c_tolerate(1, 3, 1, CPFIX_PDM_TUNE, CPFIX_PDM_PD_APDO, ready, 1, &h, 60500), 1,
+	   "linked (clear pending) still skipped: the counted one is in force");
+	h.n = 0;
+	EQ(cpfix_p11c_tolerate(1, 2, 1, CPFIX_PDM_TUNE, CPFIX_PDM_PD_APDO, ready, 0, &h, 1000), 1, "limit 2: 1st");
+	EQ(cpfix_p11c_tolerate(1, 2, 1, CPFIX_PDM_TUNE, CPFIX_PDM_PD_APDO, ready, 0, &h, 2000), 0, "limit 2: 2nd");
+
+	/* (C) soft reset then hard reset: at the next cycle the PE is not in SNK_READY */
+	EQ(cpfix_pe_contract(CPFIX_TYPEC_ATTACHED_SNK, 0, 35), 0, "(C) SNK_HRESET, PE not ready");
+	EQ(cpfix_pe_contract(CPFIX_TYPEC_ATTACHED_SNK, 0, 148), 0, "(C) TYPEC_ONLY, IDLE1");
+	EQ(cpfix_pe_contract(CPFIX_TYPEC_ATTACHED_SNK, 1, 30), 0, "pe_ready left set, PE in SNK_WAIT_CAP");
+	EQ(cpfix_pe_contract(CPFIX_TYPEC_ATTACHED_SNK, 1, 33), 0, "SNK_TRANS_SINK, not ready yet");
+	EQ(cpfix_pe_contract(0, 1, CPFIX_PE_SNK_READY), 0, "unattached");
+	EQ(cpfix_pe_contract(2, 1, CPFIX_PE_SNK_READY), 0, "attached as source");
+
+	/* negative controls: vendor HOLD, nothing recorded */
+	h.n = 0;
+	EQ(cpfix_p11c_tolerate(0, 3, 1, CPFIX_PDM_TUNE, CPFIX_PDM_PD_APDO, ready, 0, &h, 1000), 0, "enable=0");
+	EQ(cpfix_p11c_tolerate(1, 0, 1, CPFIX_PDM_TUNE, CPFIX_PDM_PD_APDO, ready, 0, &h, 1000), 0, "sreset_limit=0");
+	EQ(cpfix_p11c_tolerate(1, 0, 1, CPFIX_PDM_TUNE, CPFIX_PDM_PD_APDO, ready, 1, &h, 1000), 0,
+	   "sreset_limit=0 even when linked");
+	EQ(cpfix_p11c_tolerate(1, 3, 0, CPFIX_PDM_TUNE, CPFIX_PDM_PD_APDO, ready, 0, &h, 1000), 0, "flag clear");
+	EQ(cpfix_p11c_tolerate(1, 3, 1, CPFIX_PDM_TUNE, CPFIX_PDM_PD_APDO, 0, 0, &h, 1000), 0, "PE not ready");
+	EQ(cpfix_p11c_tolerate(1, 3, 1, CPFIX_PDM_TUNE, CPFIX_PDM_PD_APDO, 0, 1, &h, 1000), 0,
+	   "PE not ready even when linked");
+	for (i = 0; i < sizeof(states) / sizeof(states[0]); i++)
+		EQ(cpfix_p11c_tolerate(1, 3, 1, states[i], CPFIX_PDM_PD_APDO, ready, 0, &h, 1000), 0,
+		   "PDM state %d is not TUNE", states[i]);
+	for (i = 0; i < sizeof(types) / sizeof(types[0]); i++)
+		EQ(cpfix_p11c_tolerate(1, 3, 1, CPFIX_PDM_TUNE, types[i], ready, 0, &h, 1000), 0,
+		   "pd_type %d is not APDO", types[i]);
+	c = a; c.type = 0;
+	EQ(cpfix_p11_tolerate(1, 3, 4, &c, 9074, 4500, &h, 1000), 0, "ret 11 of APDO_START");
+	EQ(cpfix_p11_tolerate(1, 3, 4, &a, 9054, 4500, &h, 1000), 0, "ret 11 of another request");
+	EQ(cpfix_p11_tolerate(1, 3, 3, &a, 9074, 4500, &h, 1000), 0, "ret 11 but adapter REJECT");
+	EQ(h.n, 0, "negative controls recorded nothing");
+	EQ(cpfix_sreset_code(11) && cpfix_sreset_code(12) && !cpfix_sreset_code(13) &&
+	   !cpfix_sreset_code(10), 1, "only 11 and 12 are soft resets");
 }
 
 /* Poll the backstop every 2 s from t0 to t1 with fixed inputs; returns the number
@@ -409,6 +489,7 @@ int main(void)
 	test_clamp_r();
 	test_hvchg_icl();
 	test_sreset();
+	test_sreset_20261130();
 	test_pdr();
 	return check_report();
 }

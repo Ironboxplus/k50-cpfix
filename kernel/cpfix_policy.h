@@ -49,11 +49,13 @@
  * P11 PD soft reset during TUNE. Values verified in the installed binaries
  * (device/pd-softreset.md): enum adapter_cap_type MTK_PD_APDO = 3, enum
  * adapter_return_value MTK_ADAPTER_REJECT = 3 / MTK_ADAPTER_ERROR = 4,
- * tcp_dpm_return_code TCP_DPM_RET_DROP_RECV_SRESET = 12 ("SReset1").
+ * tcp_dpm_return_code TCP_DPM_RET_DROP_RECV_SRESET = 12 ("SReset1"),
+ * TCP_DPM_RET_DROP_SENT_SRESET = 11 ("SReset0", only from pd_send_soft_reset).
  */
 #define CPFIX_PD_APDO 3
 #define CPFIX_ADAPTER_REJECT 3
 #define CPFIX_ADAPTER_ERROR 4
+#define CPFIX_DPM_RET_DROP_SENT_SRESET 11
 #define CPFIX_DPM_RET_DROP_RECV_SRESET 12
 #define CPFIX_SRESET_WINDOW_MS 120000U
 #define CPFIX_SRESET_HIST 10		/* sreset_limit max */
@@ -88,12 +90,18 @@ static inline int cpfix_sreset_note(struct cpfix_sreset_hist *h, unsigned int no
 	return recent < limit;
 }
 
+/* A soft reset in either direction ended the request; the contract is renegotiated. */
+static inline int cpfix_sreset_code(int code)
+{
+	return code == CPFIX_DPM_RET_DROP_RECV_SRESET || code == CPFIX_DPM_RET_DROP_SENT_SRESET;
+}
+
 /*
  * P11b: 1 when this failed TUNE request is to be handled like a rejected one
  * (stay in TUNE, keep the last accepted setpoint, retry next cycle) instead of
- * MTK_ADAPTER_ERROR -> EXIT. Only a received soft reset, matched to this very
- * request, and only within the budget; every other failure keeps vendor behaviour.
- * limit 0 is off. A soft reset is recorded only when everything else matched.
+ * MTK_ADAPTER_ERROR -> EXIT. Only a soft reset (received or sent), matched to this
+ * very request, and only within the budget; every other failure keeps vendor
+ * behaviour. limit 0 is off. A soft reset is recorded only when everything else matched.
  */
 static inline int cpfix_p11_tolerate(int on, int limit, int adapter_ret,
 				     const struct cpfix_pd_capture *c, int req_mv, int req_ma,
@@ -102,7 +110,7 @@ static inline int cpfix_p11_tolerate(int on, int limit, int adapter_ret,
 	if (!on || limit <= 0 || adapter_ret != CPFIX_ADAPTER_ERROR)
 		return 0;
 	if (!c->valid || c->type != CPFIX_PD_APDO || c->mv != req_mv || c->ma != req_ma ||
-	    c->code != CPFIX_DPM_RET_DROP_RECV_SRESET)
+	    !cpfix_sreset_code(c->code))
 		return 0;
 	return cpfix_sreset_note(h, now_ms, limit);
 }
@@ -137,6 +145,43 @@ static inline enum cpfix_pdr_link cpfix_pdr_link(int attach, int pe_ready)
 	if (attach != CPFIX_TYPEC_ATTACHED_SNK)
 		return CP_PDR_GONE;
 	return pe_ready ? CP_PDR_READY : CP_PDR_LOST;
+}
+
+/*
+ * P11c: the vendor flag pd_soft_reset (mtk_charger_framework, set when a soft reset
+ * is notified, cleared only on the vendor EXIT path) makes pdm_check_condition HOLD
+ * before any other check, so TUNE ends even after the contract is back. Verified:
+ * PDM state 3 = TUNE, pdm pd_type 4 = PE_READY_SNK_APDO, tcpc_class
+ * pe_state_name[34] = "SNK_READY".
+ */
+#define CPFIX_PDM_TUNE 3
+#define CPFIX_PDM_PD_APDO 4
+#define CPFIX_PE_SNK_READY 34
+
+/* The contract is in place now: attached sink, PE ready, PE in SNK_READY. */
+static inline int cpfix_pe_contract(int attach, int pe_ready, int pe_state)
+{
+	return attach == CPFIX_TYPEC_ATTACHED_SNK && pe_ready && pe_state == CPFIX_PE_SNK_READY;
+}
+
+/*
+ * 1: skip this flag HOLD, so the remaining checks of pdm_check_condition decide.
+ * Only in TUNE, only with the contract back, within the soft-reset budget shared
+ * with P11b. linked: the same soft reset was already counted (P11b tolerated the
+ * request it ended, or our clear of the flag is still pending), so it is not
+ * counted twice. Budget exhausted, PE not ready (a hard reset followed) or any
+ * other state: the vendor HOLD -> EXIT, which also clears the flag.
+ */
+static inline int cpfix_p11c_tolerate(int on, int limit, int flag, int pdm_state, int pd_type,
+				      int contract, int linked, struct cpfix_sreset_hist *h,
+				      unsigned int now_ms)
+{
+	if (!on || limit <= 0 || !flag || pdm_state != CPFIX_PDM_TUNE ||
+	    pd_type != CPFIX_PDM_PD_APDO || !contract)
+		return 0;
+	if (linked)
+		return 1;
+	return cpfix_sreset_note(h, now_ms, limit);
 }
 
 /* S14 saw a detach: the next attach is a new connection with its own cap.

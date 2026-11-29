@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
 """Check the vendor code on which P11 (soft reset during TUNE) relies. No hash comparison.
 
-  tcpc_class      a received Soft_Reset completes the pending blocking request with code 12,
-                  which bk_event_ret_name calls "SReset1"; 12 is not retried inside TCPM
-  mtk_pd_adapter  P11a sees that code and the request arguments; 12 is folded into 4
+  tcpc_class      a received Soft_Reset completes the pending blocking request with code 12
+                  ("SReset1"), a sent one with 11 ("SReset0"); neither is retried inside TCPM
+  mtk_pd_adapter  P11a sees that code and the request arguments; both fold into 4
   pd_cp_manager   P11b sits on the TUNE failure branch; a nonzero result other than 4
-                  rejoins the success tail without storing the setpoint
+                  rejoins the success tail without storing the setpoint.
+                  P11c sits on the pd_soft_reset test that pdm_check_condition makes
+                  before every other HOLD reason; the flag is cached from
+                  get_soft_reset_status each cycle and cleared by set_soft_reset_status(0)
 
   verify_sreset_contract.py
   verify_sreset_contract.py --sreset-code 11      # negative control: must fail
   verify_sreset_contract.py --p11b-bias -4        # negative control: must fail
+  verify_sreset_contract.py --p11c-bias -4        # negative control: must fail
 """
 import argparse
 import struct
@@ -52,6 +56,11 @@ def rodata_ref(mod, symbol, offset):
     raise AssertionError(f"{symbol}+{offset:#x}: no relocation")
 
 
+def ro_string(mod, addend):
+    data = mod.elf.get_section_by_name(".rodata").data()
+    return data[addend:data.index(b"\0", addend)].decode()
+
+
 def string_table(mod, name):
     """Strings of a local `const char * const name[]` in .rodata."""
     sym = next(s for s in mod.symtab.iter_symbols() if s.name == name)
@@ -69,10 +78,38 @@ def string_table(mod, name):
     return [out[i] for i in range(len(out))]
 
 
+def local_call(mod, symbol, offset, target):
+    """symbol+offset is a CALL26 to the local function target (section-relative)."""
+    sym = mod.functions(symbol)[0]
+    tgt = mod.functions(target)[0]
+    addr = sym["st_value"] + offset
+    for sec in mod.elf.iter_sections():
+        if isinstance(sec, RelocationSection) and sec["sh_info"] == sym["st_shndx"]:
+            table = mod.elf.get_section(sec["sh_link"])
+            for r in sec.iter_relocations():
+                if r["r_offset"] == addr:
+                    t = table.get_symbol(r["r_info_sym"])
+                    assert r["r_info_type"] == 283 and t["st_shndx"] == tgt["st_shndx"] and                         t["st_value"] + r["r_addend"] == tgt["st_value"], (symbol, hex(offset))
+                    print(f"ok {symbol}+{offset:#x} calls {target}")
+                    return
+    raise AssertionError(f"{symbol}+{offset:#x}: no relocation")
+
+
+def untouched(mod, symbol, lo, hi, reg):
+    """No instruction in [lo, hi) names reg in its Rd/Rt field (conservative: no write)."""
+    sym = mod.functions(symbol)[0]
+    data = mod.elf.get_section(sym["st_shndx"]).data()
+    for off in range(lo, hi, 4):
+        insn, = struct.unpack_from("<I", data, sym["st_value"] + off)
+        assert insn & 0x1f != reg, f"{symbol}+{off:#x}: {insn:#010x} may write x{reg}"
+    print(f"ok {symbol}+{lo:#x}..{hi:#x} does not write x{reg}")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--sreset-code", type=int, default=12)
     ap.add_argument("--p11b-bias", type=int, default=0)
+    ap.add_argument("--p11c-bias", type=int, default=0)
     args = ap.parse_args()
     fx = ROOT / "tests/fixtures/vendor"
     tcpc = Module(fx / "tcpc_class.ko")
@@ -93,6 +130,11 @@ def main():
     words(tcpc, "tcpm_put_tcp_dpm_event_bk", 0xc0, [0x71005b5f, 0x540000c8, 0x1ada2308, 0x6a17011f])
     assert not (0x4c0000 >> code) & 1, "soft reset retried inside TCPM"
     print("ok received soft reset is returned to the caller, not retried")
+    # 11 comes only from pd_send_soft_reset (the phone sent Soft_Reset); not retried either.
+    words(tcpc, "pd_send_soft_reset", 0x104, [0x52800161, 0xaa1303e0])
+    call(tcpc, "pd_send_soft_reset", 0x10c, "pd_notify_tcp_event_buf_reset")
+    assert not (0x4c0000 >> 11) & 1
+    print("ok sent soft reset: code 11 from pd_send_soft_reset only, not retried")
 
     # mtk_pd_adapter: arguments kept in W19-W21, three TCPM calls joining at P11a.
     fn = "pd_set_cap_xm"
@@ -145,6 +187,42 @@ def main():
     words(pdm, sm, 0x1090, [0x39489268, 0x34000308, 0x3948c668, 0x34000088, 0x2a1f03e0,
                            0x3908c67f, 0x1400000b, 0xb9821a68, 0x7100151f, 0x540000a2])
     words(pdm, sm, 0x10c0, [0xb8687920, 0x14000004, 0xb9400348, 0x36f80328, 0x52803e80])
+
+    # P11c: pdm_main_sm caches get_soft_reset_status() in work+0x1fa = pdm+0x232 each cycle.
+    words(pdm, sm, 0x30, [0xaa0003fa])                      # X26 = work
+    words(pdm, sm, 0x4c, [0xd100e353])                      # X19 = work - 0x38 (pdm)
+    untouched(pdm, sm, 0x34, 0x258, 26)
+    call(pdm, sm, 0x24c, "get_soft_reset_status")
+    words(pdm, sm, 0x250, [0x7100001f, 0x1a9f07e8, 0x3907eb48])   # strb (w0 != 0), [x26,#0x1fa]
+    # TUNE calls pdm_check_condition; 1 is stored as sm_status (HOLD)
+    local_call(pdm, sm, 0x814, "pdm_check_condition")
+    words(pdm, sm, 0x818, [0x7100041f, 0xb9021e60])
+    # the vendor's only clear in pdm_main_sm: EXIT with sm_status HOLD
+    words(pdm, sm, 0xb1c, [0x3948ca68, 0x340000a8, 0x2a1f03e0])
+    call(pdm, sm, 0xb28, "set_soft_reset_status")
+    words(pdm, sm, 0xb2c, [0x52803e80])
+    call(pdm, sm, 0xb30, "msleep")
+    cc = "pdm_check_condition"
+    p11c = next(p for p in parse_def(ROOT / "kernel/patchpoints.def") if p["id"] == "P11c")
+    assert (p11c["module"], p11c["symbol"]) == ("pd_cp_manager", cc)
+    off = p11c["offset"] + args.p11c_bias
+    words(pdm, cc, 0x3c, [0xaa0003f3])                      # X19 = pdm
+    untouched(pdm, cc, 0x40, 0xb8, 19)
+    words(pdm, cc, 0xb4, [0x3948ca69])                      # ldrb w9, [x19,#0x232]
+    words(pdm, cc, off, [0x340001c9])                       # P11c: cbz w9
+    assert off == 0xb8, "P11c must be the CBZ on the flag"
+    assert branch_target(pdm, cc, off) == 0xf0              # zero: the remaining checks
+    words(pdm, cc, 0xf0, [0xb9421a61, 0x71000c3f])          # state = pdm+0x218, cmp TUNE
+    # nonzero: return 1 (HOLD), with or without "PDM_SM_HOLD state = %d, pd_soft_reset=%d"
+    words(pdm, cc, 0xbc, [0xb9400328])
+    assert branch_target(pdm, cc, 0xc0) == 0x140
+    words(pdm, cc, 0xc4, [0x52800034, 0x2a1403e0])
+    assert rodata_ref(pdm, cc, 0x144) == 0xcb9
+    assert ro_string(pdm, 0xcb9).endswith("PDM_SM_HOLD state = %d, pd_soft_reset=%d
+")
+    words(pdm, cc, 0x150, [0x52800034])
+    assert branch_target(pdm, cc, 0x158) == 0xc8
+    print("ok pdm_check_condition: pd_soft_reset HOLD before every other check, P11c on its CBZ")
     print("soft-reset binary contract verified")
 
 

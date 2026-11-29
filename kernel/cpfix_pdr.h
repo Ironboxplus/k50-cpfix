@@ -8,20 +8,9 @@
  * tcpm_put_tcp_dpm_event_bk) in its own work item. No kprobe is involved.
  */
 
-/* tcpc_class exports, prototypes as tcpm.h declares them; CRCs in device/tcpc_class.symvers */
-struct tcpc_device;
-struct tcp_dpm_event_cb_data;
-struct tcpc_device *tcpc_dev_get_by_name(const char *name);
-uint8_t tcpm_inquire_typec_attach_state(struct tcpc_device *tcpc);
-uint8_t tcpm_inquire_pd_pe_ready(struct tcpc_device *tcpc);
-bool tcpm_inquire_pd_connected(struct tcpc_device *tcpc);
-uint8_t tcpm_inquire_pd_state_curr(struct tcpc_device *tcpc);
-int tcpm_dpm_pd_hard_reset(struct tcpc_device *tcpc, const struct tcp_dpm_event_cb_data *cb_data);
-
+/* tcpc_class prototypes and cpfix_tcpc are declared in cpfix.c (P11c reads it too) */
 #define CPFIX_TCPC_NAME "type_c_port0"	/* mtk_pd_adapter_probe uses the same name */
 
-/* tcpc_dev_get_by_name keeps a device reference, as for mtk_pd_adapter; never dropped */
-static struct tcpc_device *cpfix_tcpc;
 static struct work_struct cpfix_pdr_work;
 static DEFINE_MUTEX(cp_pdr_lock);	/* poll, work and sysfs: process context */
 static struct {
@@ -53,7 +42,7 @@ static void cpfix_pdr_poll(void)
 	enum cpfix_pdr_action act;
 
 	if (!cpfix_tcpc) {
-		cpfix_tcpc = tcpc_dev_get_by_name(CPFIX_TCPC_NAME);
+		WRITE_ONCE(cpfix_tcpc, tcpc_dev_get_by_name(CPFIX_TCPC_NAME));
 		if (!cpfix_tcpc) {
 			if (!cp_pdr.lookup_logged)
 				pr_warn("pd_recovery: %s not found, retrying\n", CPFIX_TCPC_NAME);

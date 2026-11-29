@@ -22,6 +22,7 @@ PP(P8c, "mtk_charger_framework", "charge_monitor_func", 0x1b00, 0x4b090108, cpfi
 PP(P10, "mtk_charger_framework", "do_algorithm", 0x12a4, 0xb400006a, cpfix_pre_p10)
 PP(P11a, "mtk_pd_adapter", "pd_set_cap_xm", 0x10c, 0x2a0003f6, cpfix_pre_p11_capture)
 PP(P11b, "pd_cp_manager", "pdm_main_sm", 0x128c, 0x2a0003f6, cpfix_pre_p11_tune_failed)
+PP(P11c, "pd_cp_manager", "pdm_check_condition", 0xb8, 0x340001c9, cpfix_pre_p11c_flag_hold)
 PP(S1, "pd_cp_manager", "pdm_main_sm", 0x54, 0xf85d0340, cpfix_pre_start_begin)
 PP(S2, "pd_cp_manager", "pdm_main_sm", 0x6c, 0xf85d8340, cpfix_pre_start_vbat)
 PP(S3, "pd_cp_manager", "pdm_main_sm", 0x88, 0xf85d8340, cpfix_pre_start_master)

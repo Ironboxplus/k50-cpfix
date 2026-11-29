@@ -191,7 +191,7 @@ jobs:
       - name: Soft-reset (P11) binary contract
         if: ${{ !cancelled() }}
         run: python tools/verify_sreset_contract.py
-      - name: "expect-fail: P11 with the sent-soft-reset code or a hook before the result copy"
+      - name: "expect-fail: P11 with the sent-soft-reset code as SReset1, or P11b/P11c one instruction early"
         if: ${{ !cancelled() }}
         run: |
           if python tools/verify_sreset_contract.py --sreset-code 11; then
@@ -199,6 +199,9 @@ jobs:
           fi
           if python tools/verify_sreset_contract.py --p11b-bias -4; then
             echo "P11b one instruction early accepted"; exit 1
+          fi
+          if python tools/verify_sreset_contract.py --p11c-bias -4; then
+            echo "P11c one instruction early accepted"; exit 1
           fi
           echo "negative control: rejected as expected"
       - name: Device events of 2026-11-29 in the log fixtures
@@ -215,6 +218,9 @@ jobs:
       - name: tcpc_class CRCs equal the exports of the running module's fixture
         if: ${{ !cancelled() }}
         run: python tools/check_modversions.py --exports tests/fixtures/vendor/tcpc_class.ko device/tcpc_class.symvers
+      - name: mtk_charger_framework CRCs (votable API, set_soft_reset_status) equal the fixture's exports
+        if: ${{ !cancelled() }}
+        run: python tools/check_modversions.py --exports tests/fixtures/vendor/mtk_charger_framework.ko device/mtk_charger_framework.symvers
       - name: "positive control: vendor mtk_pd_adapter.ko against the tcpc_class table"
         if: ${{ !cancelled() }}
         run: python tools/check_modversions.py --allow-missing tests/fixtures/vendor/mtk_pd_adapter.ko device/vmlinux-12292661.symvers device/tcpc_class.symvers
