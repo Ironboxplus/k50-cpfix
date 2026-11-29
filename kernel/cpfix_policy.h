@@ -13,7 +13,7 @@
  */
 #define CPFIX_PARAMS(X)                                \
 	X(enable, 1, 0, 1, 0)                          \
-	X(startup_guard, 0, 0, 1, 0)                   \
+	X(startup_guard, 1, 0, 1, 0)                   \
 	X(entry_vbat_margin_mv, 90, 0, 250, 0)         \
 	X(entry_high_soc, 0, 50, 95, 1)                \
 	X(fast_ramp, 1, 0, 1, 0)                       \
@@ -98,10 +98,12 @@ static inline int cpfix_p11_tolerate(int on, int limit, int adapter_ret,
 				     const struct cpfix_pd_capture *c, int req_mv, int req_ma,
 				     struct cpfix_sreset_hist *h, unsigned int now_ms)
 {
-	/* baseline: vendor behaviour, every MTK_ADAPTER_ERROR ends TUNE */
-	(void)on; (void)limit; (void)adapter_ret; (void)c; (void)req_mv; (void)req_ma;
-	(void)h; (void)now_ms;
-	return 0;
+	if (!on || limit <= 0 || adapter_ret != CPFIX_ADAPTER_ERROR)
+		return 0;
+	if (!c->valid || c->type != CPFIX_PD_APDO || c->mv != req_mv || c->ma != req_ma ||
+	    c->code != CPFIX_DPM_RET_DROP_RECV_SRESET)
+		return 0;
+	return cpfix_sreset_note(h, now_ms, limit);
 }
 
 static inline int cpfix_streq(const char *a, const char *b)

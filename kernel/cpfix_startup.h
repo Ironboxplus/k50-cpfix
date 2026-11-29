@@ -76,8 +76,7 @@ cpfix_start_decide(const struct cpfix_start_sample *s)
  * so the guard must not turn the same event into RECOVER on the next cycle. */
 static inline int cpfix_start_pd_failed(int ret, int sreset_tolerated)
 {
-	(void)sreset_tolerated;	/* baseline: any nonzero result */
-	return ret != 0;
+	return ret != 0 && !sreset_tolerated;
 }
 
 /* KEEP also means outside our scope: it is not, by itself, evidence of health. */

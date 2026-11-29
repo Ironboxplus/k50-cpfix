@@ -87,6 +87,20 @@ class ParseTest {
     }
 
     @Test
+    fun bootOnlyGuardSurvivesAnotherWrite() {
+        // A user who turned the guard off in cpfix.conf keeps it off when the app saves fcc_cap_ma.
+        val conf = parseConf("startup_guard=0\nsreset_limit=5\n")
+        assertEquals(mapOf("startup_guard" to 0, "sreset_limit" to 5), conf)
+        val cmds = writeParamCommands(Params.byName.getValue("fcc_cap_ma"), 3000, conf)
+        val written = cmds.single { it.startsWith("printf") }
+        assertTrue(written, written.contains("startup_guard=0\n"))
+        assertTrue(written, written.contains("sreset_limit=5\n"))
+        assertTrue(written, written.contains("fcc_cap_ma=3000\n"))
+        assertTrue(Params.ui.none { it.name == "startup_guard" })
+        assertTrue(Params.ui.any { it.name == "sreset_limit" })
+    }
+
+    @Test
     fun dumpParsing() {
         val m = parseDump(listOf("/a/b=123 ", "/c=", "/d=x=y", "noequals"))
         assertEquals("123", m["/a/b"])

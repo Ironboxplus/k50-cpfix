@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""Check the vendor code on which P11 (soft reset during TUNE) relies. No hash comparison.
+
+  tcpc_class      a received Soft_Reset completes the pending blocking request with code 12,
+                  which bk_event_ret_name calls "SReset1"; 12 is not retried inside TCPM
+  mtk_pd_adapter  P11a sees that code and the request arguments; 12 is folded into 4
+  pd_cp_manager   P11b sits on the TUNE failure branch; a nonzero result other than 4
+                  rejoins the success tail without storing the setpoint
+
+  verify_sreset_contract.py
+  verify_sreset_contract.py --sreset-code 11      # negative control: must fail
+  verify_sreset_contract.py --p11b-bias -4        # negative control: must fail
+"""
+import argparse
+import struct
+
+from elftools.elf.relocation import RelocationSection
+from verify_patchpoints import Module, ROOT, parse_def
+from verify_startup_contract import call, words
+
+
+def branch_target(mod, symbol, offset):
+    """Offset (from the symbol) targeted by B / B.cond / CBZ / TBZ at symbol+offset."""
+    sym = mod.functions(symbol)[0]
+    insn, = struct.unpack_from("<I", mod.elf.get_section(sym["st_shndx"]).data(), sym["st_value"] + offset)
+    if insn >> 26 == 0b000101:                       # B
+        imm, bits = insn & 0x3ffffff, 26
+    elif insn >> 24 in (0x54, 0x34, 0x35, 0xb4, 0xb5):  # B.cond, CBZ/CBNZ
+        imm, bits = (insn >> 5) & 0x7ffff, 19
+    elif (insn >> 24) & 0x7e == 0x36:                # TBZ/TBNZ
+        imm, bits = (insn >> 5) & 0x3fff, 14
+    else:
+        raise AssertionError(f"{symbol}+{offset:#x}: {insn:#010x} is not a branch")
+    if imm & (1 << (bits - 1)):
+        imm -= 1 << bits
+    return offset + 4 * imm
+
+
+def rodata_ref(mod, symbol, offset):
+    """Addend of the .rodata relocation at symbol+offset."""
+    sym = mod.functions(symbol)[0]
+    addr = sym["st_value"] + offset
+    for sec in mod.elf.iter_sections():
+        if isinstance(sec, RelocationSection) and sec["sh_info"] == sym["st_shndx"]:
+            table = mod.elf.get_section(sec["sh_link"])
+            for r in sec.iter_relocations():
+                if r["r_offset"] == addr:
+                    target = table.get_symbol(r["r_info_sym"])
+                    sec_name = mod.elf.get_section(target["st_shndx"]).name if isinstance(target["st_shndx"], int) else ""
+                    assert sec_name == ".rodata", (symbol, hex(offset), sec_name)
+                    return r["r_addend"]
+    raise AssertionError(f"{symbol}+{offset:#x}: no relocation")
+
+
+def string_table(mod, name):
+    """Strings of a local `const char * const name[]` in .rodata."""
+    sym = next(s for s in mod.symtab.iter_symbols() if s.name == name)
+    lo, hi = sym["st_value"], sym["st_value"] + sym["st_size"]
+    out = {}
+    for sec in mod.elf.iter_sections():
+        if isinstance(sec, RelocationSection) and sec["sh_info"] == sym["st_shndx"]:
+            table = mod.elf.get_section(sec["sh_link"])
+            for r in sec.iter_relocations():
+                if lo <= r["r_offset"] < hi:
+                    t = table.get_symbol(r["r_info_sym"])
+                    data = mod.elf.get_section(t["st_shndx"]).data()
+                    a = t["st_value"] + r["r_addend"]
+                    out[(r["r_offset"] - lo) // 8] = data[a:data.index(b"\0", a)].decode()
+    return [out[i] for i in range(len(out))]
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--sreset-code", type=int, default=12)
+    ap.add_argument("--p11b-bias", type=int, default=0)
+    args = ap.parse_args()
+    fx = ROOT / "tests/fixtures/vendor"
+    tcpc = Module(fx / "tcpc_class.ko")
+    pda = Module(fx / "mtk_pd_adapter.ko")
+    pdm = Module(fx / "pd_cp_manager.ko")
+    code = args.sreset_code
+
+    # tcpc_class: the code and its name.
+    names = string_table(tcpc, "bk_event_ret_name")
+    assert len(names) == 27 and names[code] == "SReset1", (code, names[code])
+    assert names[11] == "SReset0" and names[13] == "HReset0" and names[17] == "PEBusy" \
+        and names[25] == "BKTOUT", names
+    print(f"ok bk_event_ret_name[{code}] = SReset1 (TCP_DPM_RET_DROP_RECV_SRESET); 13 HReset0, 17 PEBusy, 25 BKTOUT")
+    words(tcpc, "pd_handle_soft_reset", 0x104, [0x52800000 | (code << 5) | 1, 0xaa1303e0])
+    call(tcpc, "pd_handle_soft_reset", 0x10c, "pd_notify_tcp_event_buf_reset")
+    # Blocking requests retry only TIMEOUT(22), DISCARD(18), UNEXPECTED(19): mask 0x4c0000.
+    words(tcpc, "tcpm_put_tcp_dpm_event_bk", 0x7c, [0x52a00997])
+    words(tcpc, "tcpm_put_tcp_dpm_event_bk", 0xc0, [0x71005b5f, 0x540000c8, 0x1ada2308, 0x6a17011f])
+    assert not (0x4c0000 >> code) & 1, "soft reset retried inside TCPM"
+    print("ok received soft reset is returned to the caller, not retried")
+
+    # mtk_pd_adapter: arguments kept in W19-W21, three TCPM calls joining at P11a.
+    fn = "pd_set_cap_xm"
+    words(pda, fn, 0x78, [0x2a0303f3, 0x2a0203f4, 0x2a0103f5, 0x71000c3f])
+    assert rodata_ref(pda, fn, 0x8c) == 0x2a
+    ro = pda.elf.get_section_by_name(".rodata").data()
+    table = list(ro[0x2a:0x2e])
+    assert [0xa8 + 4 * b for b in table] == [0xe0, 0xfc, 0xa8, 0xa8], table
+    words(pda, fn, 0xac, [0x2a1403e1, 0x2a1303e2, 0xaa1f03e3])
+    call(pda, fn, 0xb8, "tcpm_dpm_pd_request")
+    call(pda, fn, 0xf4, "tcpm_set_apdo_charging_policy")
+    call(pda, fn, 0x108, "tcpm_set_pd_charging_policy")
+    assert branch_target(pda, fn, 0xbc) == 0x10c and branch_target(pda, fn, 0xf8) == 0x10c
+    p11a = next(p for p in parse_def(ROOT / "kernel/patchpoints.def") if p["id"] == "P11a")
+    assert (p11a["module"], p11a["symbol"], p11a["offset"]) == ("mtk_pd_adapter", fn, 0x10c)
+    words(pda, fn, 0x10c, [0x2a0003f6])
+    # 0 -> 0, 21 -> REJECT 3, 6 -> ADJUST 5, anything else -> ERROR 4.
+    words(pda, fn, 0x11c, [0x340002b6, 0x710056df, 0x540000a0, 0x71001adf, 0x540000a1,
+                           0x528000a0, 0x17ffffcb, 0x52800060, 0x17ffffc9, 0x52800080])
+    print("ok pd_set_cap_xm: type 2/3 -> tcpm_dpm_pd_request, raw code at +0x10c, 12 -> MTK_ADAPTER_ERROR")
+
+    # pd_cp_manager: the TUNE request and its failure branch.
+    sm = "pdm_main_sm"
+    p11b = next(p for p in parse_def(ROOT / "kernel/patchpoints.def") if p["id"] == "P11b")
+    off = p11b["offset"] + args.p11b_bias
+    assert (p11b["module"], p11b["symbol"]) == ("pd_cp_manager", sm)
+    # request = min(0x28c + final_step * 20, vbus_limit) in W20, current in W21
+    words(pdm, sm, 0x124c, [0xb9428e69, 0xb940034a, 0x5280028b, 0x1b0b2508, 0x6b16011f, 0x1a96b114])
+    words(pdm, sm, 0x1270, [0x52800061, 0x2a1403e2, 0x2a1503e3, 0xf9425500])
+    call(pdm, sm, 0x1280, "adapter_dev_set_cap_xm")
+    words(pdm, sm, 0x1284, [0x34000200, 0xb9400348])
+    words(pdm, sm, off, [0x2a0003f6])                       # P11b: W0 -> W22
+    assert off == 0x128c, "P11b must be the instruction that copies the result"
+    # quiet path: cmp w22,#4; b.ne tail; else HOLD + EXIT
+    words(pdm, sm, 0x1290, [0x36f80be8, 0x710012df, 0x54ffefc1, 0x52800034, 0xb9021e74])
+    words(pdm, sm, 0x12ac, [0x52800088, 0xb9021a68])          # state = EXIT (4)
+    tail = branch_target(pdm, sm, 0x1298)
+    # logging path: "failed to tune PDO", then the same comparison
+    assert branch_target(pdm, sm, 0x1290) == 0x140c
+    assert rodata_ref(pdm, sm, 0x140c) == 0x264             # "[XMCHG_PDM] failed to tune PDO\n"
+    words(pdm, sm, 0x1418, [0x710012df, 0x54ffe3a1, 0x17ffff9f])
+    assert branch_target(pdm, sm, 0x141c) == tail and branch_target(pdm, sm, 0x1420) == 0x129c
+    # success: msleep(200), store request voltage/current, same tail
+    assert branch_target(pdm, sm, 0x1284) == 0x12c4
+    words(pdm, sm, 0x12c4, [0x52801900])
+    call(pdm, sm, 0x12c8, "msleep")
+    words(pdm, sm, 0x12cc, [0xb9028e74, 0xb9029275])
+    assert branch_target(pdm, sm, 0x12d4) == tail == 0x1090
+    # the tail redefines W0 on every path before using it; W22 is callee-saved
+    words(pdm, sm, 0x1090, [0x39489268, 0x34000308, 0x3948c668, 0x34000088, 0x2a1f03e0,
+                           0x3908c67f, 0x1400000b, 0xb9821a68, 0x7100151f, 0x540000a2])
+    words(pdm, sm, 0x10c0, [0xb8687920, 0x14000004, 0xb9400348, 0x36f80328, 0x52803e80])
+    print("soft-reset binary contract verified")
+
+
+if __name__ == "__main__":
+    main()

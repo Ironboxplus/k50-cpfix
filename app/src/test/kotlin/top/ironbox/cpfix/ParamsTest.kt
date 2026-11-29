@@ -16,13 +16,13 @@ class ParamsTest {
         return header.readLines().mapNotNull { re.find(it) }.map {
             val (n, d, lo, hi, z) = it.destructured
             CParam(n, d.toInt(), lo.toInt(), hi.toInt(), z == "1")
-        }.filter { it.name != "startup_guard" }
+        }
     }
 
     @Test
     fun matchesKernelHeader() {
         val c = kernelParams()
-        assertEquals(15, c.size)
+        assertEquals(17, c.size)
         assertEquals(c, Params.all.map { CParam(it.name, it.default, it.min, it.max, it.zeroOk) })
     }
 

@@ -18,6 +18,11 @@ code() { grep -v '^[[:space:]]*#' "$1"; }
 
 if code "$SERVICE" | grep -q 'OLD_FLAG'; then fail "$SERVICE: OLD_FLAG still used"; else ok "$SERVICE: no OLD_FLAG"; fi
 if code "$SERVICE" | grep -q 'KEYS=.*startup_guard'; then ok "$SERVICE: startup_guard accepted at boot"; else fail "$SERVICE: startup_guard missing from boot parameter allowlist"; fi
+# every module parameter of CPFIX_PARAMS can be set from cpfix.conf at boot, nothing else
+HEADER=${HEADER:-kernel/cpfix_policy.h}
+want=$(sed -n 's/^[[:space:]]*X(\([a-z_]*\),.*/\1/p' "$HEADER" | sort | tr '\n' ' ')
+have=$(code "$SERVICE" | sed -n 's/^KEYS="\(.*\)"$/\1/p' | tr ' ' '\n' | sort | tr '\n' ' ')
+if [ -n "$want" ] && [ "$want" = "$have" ]; then ok "$SERVICE: KEYS = CPFIX_PARAMS"; else fail "$SERVICE: KEYS '$have' != CPFIX_PARAMS '$want'"; fi
 if code "$SERVICE" | grep -q 'touch'; then fail "$SERVICE: touches a file"; else ok "$SERVICE: no touch"; fi
 n=$(code "$SERVICE" | grep -c 'charge_unthrottle')
 r=$(code "$SERVICE" | grep -cxF "rm -f $FLAG")

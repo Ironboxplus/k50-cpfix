@@ -222,6 +222,7 @@ static int cpfix_pre_start_detached(struct kprobe *p, struct pt_regs *r)
 		cp_start.published.valid = 0;
 		cp_start.published_apply = false;
 		cp_start.published_available = false;
+		cpfix_sreset_forget();
 	}
 	raw_spin_unlock_irqrestore(&cp_start_lock, irq);
 	return 0;

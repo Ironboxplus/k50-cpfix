@@ -180,6 +180,24 @@ jobs:
             echo "invalid retry hook was accepted"; exit 1
           fi
           echo "negative control: overwritten and bypassed retry delay rejected"
+      - name: Soft-reset (P11) binary contract
+        if: ${{ !cancelled() }}
+        run: python tools/verify_sreset_contract.py
+      - name: "expect-fail: P11 with the sent-soft-reset code or a hook before the result copy"
+        if: ${{ !cancelled() }}
+        run: |
+          if python tools/verify_sreset_contract.py --sreset-code 11; then
+            echo "code 11 accepted as a received soft reset"; exit 1
+          fi
+          if python tools/verify_sreset_contract.py --p11b-bias -4; then
+            echo "P11b one instruction early accepted"; exit 1
+          fi
+          echo "negative control: rejected as expected"
+      - name: Device events of 2026-11-29 in the log fixtures
+        if: ${{ !cancelled() }}
+        run: |
+          python tools/check_event_fixtures.py
+          python tools/check_event_fixtures.py --expect-code 13 --expect-fail
       - name: "expect-fail: patch points with every offset +4"
         if: ${{ !cancelled() }}
         run: python tools/verify_patchpoints.py --bias 4 --expect-all-fail

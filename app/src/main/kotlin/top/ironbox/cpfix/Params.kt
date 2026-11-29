@@ -19,6 +19,8 @@ data class Param(
     /** Text for 0 when zeroOk. */
     val zeroLabel: String? = null,
     val isSwitch: Boolean = false,
+    /** false: kept in cpfix.conf and read back, but not shown in the settings page. */
+    val inUi: Boolean = true,
 ) {
     fun clamp(v: Int): Int = if (zeroOk && v <= 0) 0 else v.coerceIn(min, max)
 
@@ -39,6 +41,10 @@ data class Param(
 object Params {
     val all: List<Param> = listOf(
         Param("enable", 1, 0, 1, false, "启用修复", "关 = 原厂行为（探针保留，撤销功率上限）", isSwitch = true),
+        // Boot-only (576e91a): not on the settings page, but a value saved in cpfix.conf
+        // must survive the app rewriting the file for another parameter.
+        Param("startup_guard", 1, 0, 1, false, "电荷泵启动保护", "原厂不检查泵是否真正开关", isSwitch = true,
+            inUi = false),
         Param("entry_vbat_margin_mv", 90, 0, 250, false, "进入快充的电压余量", "原厂按循环次数 90/200/250 mV",
             unit = "mV", step = 10),
         Param("entry_high_soc", 0, 50, 95, true, "进入快充的电量上限", "原厂按循环次数 DT 值(88)/80/70 %",
@@ -65,7 +71,13 @@ object Params {
             unit = "mV", step = 10),
         Param("hvchg_icl_ma", 2000, 500, 2000, false, "QC 快充输入电流", "原厂 1600 mA（HVCHG，A 口 QC2 9 V）",
             unit = "mA", step = 100),
+        Param("sreset_limit", 3, 2, 10, true, "PD 软复位后保持快充",
+            "原厂收到充电器软复位即关泵、改 5 V；此项为 120 s 内第几次软复位时才按原厂退出",
+            unit = "次", zeroLabel = "关（原厂行为）"),
     )
+
+    /** Shown on the settings page. */
+    val ui: List<Param> = all.filter { it.inUi }
 
     val byName: Map<String, Param> = all.associateBy { it.name }
 }

@@ -258,7 +258,9 @@ static int cpfix_pre_p10(struct kprobe *p, struct pt_regs *regs)
 	return 0;
 }
 
+static void cpfix_sreset_forget(void);
 #include "cpfix_startup_hooks.h"
+#include "cpfix_sreset_hooks.h"
 
 static struct cpfix_point cpfix_points[] = {
 #define PP(pid, mod, sym, off, insn, fn)                                      \
@@ -371,6 +373,12 @@ static ssize_t patches_show(struct kobject *kobj, struct kobj_attribute *attr, c
 
 		if (pt->id[0] == 'S' && READ_ONCE(cp_enable) && !READ_ONCE(cp_startup_guard))
 			point_state = "observe";
+		/* P11a only records; P11b changes W0 only with a soft-reset budget */
+		if (pt->handler == cpfix_pre_p11_capture && READ_ONCE(cp_enable))
+			point_state = "observe";
+		if (pt->handler == cpfix_pre_p11_tune_failed && READ_ONCE(cp_enable) &&
+		    !READ_ONCE(cp_sreset_limit))
+			point_state = "observe";
 
 		n += scnprintf(buf + n, PAGE_SIZE - n, "%s %s+%#x %px %#010x %#010x %s %ld\n",
 			       pt->id, pt->name, pt->offset, pt->kp.addr, pt->expected,
@@ -429,6 +437,7 @@ static struct kobj_attribute cpfix_attr_clamp = __ATTR_RO(clamp);
 static struct kobj_attribute cpfix_attr_fv_effective = __ATTR_RO(fv_effective);
 static struct kobj_attribute cpfix_attr_version = __ATTR_RO(version);
 static struct kobj_attribute cpfix_attr_startup = __ATTR_RO(startup);
+static struct kobj_attribute cpfix_attr_softreset = __ATTR_RO(softreset);
 
 static struct attribute *cpfix_attrs[] = {
 	&cpfix_attr_patches.attr,
@@ -440,6 +449,7 @@ static struct attribute *cpfix_attrs[] = {
 	&cpfix_attr_fv_effective.attr,
 	&cpfix_attr_version.attr,
 	&cpfix_attr_startup.attr,
+	&cpfix_attr_softreset.attr,
 	NULL,
 };
 

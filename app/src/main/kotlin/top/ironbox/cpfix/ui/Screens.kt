@@ -129,7 +129,7 @@ fun SettingsScreen() {
         // live values when the module runs, otherwise the saved file, otherwise defaults
         val saved = Root.readConf()
         val live = if (loaded) Root.readParams() else emptyMap()
-        values = Params.all.associate { it.name to (live[it.name] ?: saved[it.name] ?: it.default) }
+        values = Params.ui.associate { it.name to (live[it.name] ?: saved[it.name] ?: it.default) }
     }
     fun commit(p: Param, v: Int) {
         values = values + (p.name to p.clamp(v))
@@ -154,7 +154,7 @@ fun SettingsScreen() {
         }
         if (values.isNotEmpty()) {
             Section("调整") {
-                Params.all.forEach { p ->
+                Params.ui.forEach { p ->
                     val v = values[p.name] ?: p.default
                     val note = "范围 ${p.format(p.min)}–${p.format(p.max)}" +
                         (if (p.zeroOk) "，或${p.zeroLabel}" else "") + "；默认 ${p.format(p.default)}；${p.stock}"
