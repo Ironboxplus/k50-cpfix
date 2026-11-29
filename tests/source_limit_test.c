@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
  * P12 source-limit adaptation replayed on real device traces
- * (tests/fixtures/traces/*.csv, made by tools/extract_tune_trace.py):
+ * (tests/fixtures/traces, CSV made by tools/extract_tune_trace.py):
  *   klog_1130      20 W-class PPS source, APDO 3.3-11 V / 4.5 A, IBUS never above 2.44 A
  *   observe_135w   135 W source, the same phone and port: the source follows
  *   event_{a,b}_1129  the 2026-11-29 soft-reset events (short ranges)
