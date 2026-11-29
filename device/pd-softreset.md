@@ -346,8 +346,9 @@ last_restore_ms sample_age_ms`。dmesg 前缀 `cpfix: pd_recovery:`。
   （后备返回 BKTOUT）。这台充电器在这种状态下硬复位没有帮助，但也没有坏处（两泵早已关，VBUS
   已是 0/5 V）；11-23 有一次手动硬复位有效的记录，所以后备保持不变。
 * **轮询调度**（2 s 工作）：改为 deferrable、`system_power_efficient_wq`；Type-C 口不是 SINK attach 时
-  不再自我排队，由 `register_tcp_dev_notifier`（flags 0xf，同 mtk_pd_adapter）的回调在下次插入时立即
-  唤醒，因此充电一开始就有新的温度样本。找不到 tcpc 或注册失败时照旧一直轮询。PD 恢复后备只在
+  不再自我排队，由 `power_supply_reg_notifier` 的回调（电池以外的 power_supply 变化，插入首先触发）
+  立即唤醒，因此充电一开始就有新的温度样本；回调在原子链里，只做 `queue_delayed_work`。找不到 tcpc
+  或注册失败时照旧一直轮询。PD 恢复后备只在
   attach=SINK 且本连接出现过 pd_type 4 时读 PE。FCC 上限投票由参数修改立即触发，不依赖周期。
 
 ### 11.3 验收（未执行）
@@ -355,7 +356,8 @@ last_restore_ms sample_age_ms`。dmesg 前缀 `cpfix: pd_recovery:`。
 部署前 `cat /sys/kernel/cpfix/version` 为 0.2.35-65fbe90…；tcpc_class srcversion 同第 10 节。
 
 1. `insmod cpfix.ko enable=0`：dmesg 中 P11c `verified 0x340001c9`；`patches` 中 P11c 命中数在
-   充电时每个 PDM 周期增长（每次 `pdm_check_condition` 都经过）；`pd_recovery` 末尾 `tcp_notifier=1`。
+   充电时每个 PDM 周期增长（每次 `pdm_check_condition` 都经过）；`pd_recovery` 末尾 `psy_notifier=1`；
+   P12 `verified 0x52800061`。
 2. 拔掉充电器 10 s 后 `pd_recovery` 显示 `polling=0`；插入后立即 `polling=1`，`batt_temp_age_ms` < 2000。
 3. (A) 型：dmesg 有 `ret:11` 和 “failed to tune PDO”，没有 “MTK_ADAPTER_ERROR / TUNE -> EXIT”；
    `softreset` 的 tolerated +1，`last_pd_code=11`；泵保持 0x04。
@@ -367,4 +369,65 @@ last_restore_ms sample_age_ms`。dmesg 前缀 `cpfix: pd_recovery:`。
 ### 11.4 回退
 
 `echo 0 > /sys/module/cpfix/parameters/sreset_limit`（同时关 P11b/P11c，标志 HOLD 恢复厂商行为）；
+`echo 0 > /sys/module/cpfix/parameters/source_limit`（关 P12）；两者都可写进 cpfix.conf；
 其余同第 10 节；或装回 0.2.35 zip。
+
+### 11.5 klog_1130 全部 TUNE 退出（及 11-29 的软复位）
+
+“0.2.36” 列为该退出在 0.2.36 下的去向；“P12”列为软复位那一刻 P12 是否处于 HOLD（`tests/source_limit_test.c`
+重放，见 12.3；11-29 B 为反事实重放）。
+
+| 时间 (s) | 起因 | 原始码 / 标志 | IBUS (mA) | 0.2.36 | P12 |
+|---|---|---|---|---|---|
+| 37341.9 | 拔出（pd state 0） | - | - | 不变（正常拔出） | - |
+| 42513.9 | 拔出 | - | - | 不变 | - |
+| 42612.1 | 收到软复位，7 ms 后 TCPM Hard Reset，VBUS 0，TYPEC_ONLY | - | 1584（爬升中） | 不能处理（C）；后备硬复位无效（BKTOUT），重插恢复 | 否 |
+| 42685.6 | 发出软复位，请求失败 | ret 11 | 2262 | P11b 留在 TUNE | 否（源仍在跟随） |
+| 42742.5 | 发出软复位，请求失败 | ret 11 | 2318 | P11b 留在 TUNE | 是（3.6 s） |
+| 42841.5 | 42840.85 收到软复位，下一周期标志 HOLD | pd_soft_reset=1 | 2335 | P11c 留在 TUNE | 是（21 s） |
+| 43168.9 | 拔出 | - | - | 不变 | - |
+| 11-29 180.2 | 收到软复位，请求失败（事件 A） | ret 12 | 2253 | P11b（0.2.35 起） | 否 |
+| 11-29 359.2 | 收到软复位，385 ms 后 Hard Reset（事件 B） | ret 12 | 2267 | P11b 延后关泵；PE 丢失由后备处理 | 是 |
+
+## 12. 源端限流适配（P12，0.2.36，`source_limit`，默认开）
+
+### 12.1 依据
+
+klog_1130 的 20 W 级 PPS 源（APDO 3.3–11 V / 4.5 A）总 IBUS 从未超过 2.44 A。TUNE 中 IBUS 停在约
+2.33 A 后，厂商每周期仍把请求加 final_step×20 mV（始终 4500 mA），请求一路到 10.1 V，而 master_cp_vbus
+停在约 8.8 V——源已在自己的限流里，请求与实际相差 1.2 V。同一手机、同一口接 135 W 源时源一直跟随
+（`observe_135w`：请求 +1.08 V，VBUS +0.76 V）。软复位多发生在 2.25–2.34 A 的这种状态（见 11.5），
+“深度限流 + 大失配让源端 PD 控制器不稳”是**假设**，未证实。
+
+### 12.2 设计
+
+* 补丁点 `pd_cp_manager:pdm_main_sm+0x1270`，期望 `0x52800061`（`mov w1,#3`）：TUNE 请求的安静路径与打印
+  路径（+0x1264 → +0x1374 → +0x1388 跳回 +0x1268）在此汇合，随后 `mov w2,w20 / mov w3,w21` 作为
+  `adapter_dev_set_cap_xm` 的参数；成功时厂商把 W20/W21 存进 +0x28c/+0x290，所以下一周期从我们发出的
+  值起步。读 +0x28c（上次接受）、+0x23c master_cp_vbus、+0x250 total_ibus（与 P7 夹限同周期的操作数）。
+  `tools/verify_sreset_contract.py` 核对，负对照 `--p12-bias -4`。厂商打印的 “tune PDO vbus=…” 是改之前的值，
+  `[pd_set_cap_xm]` 打印的是实际请求。
+* 判定（`cpfix_sl_step`）：连续 4 次升压请求、**已生效**的请求升幅（last − 起点）≥150 mV，VBUS 升幅
+  < 升幅的 1/4，IBUS 升幅 ≤50 mA；VBUS 升幅不足 60 mV（实测抖动 ±45）不算跟随。
+* 保持：电压 = max(起点请求, VBUS + 起点时的请求−VBUS 差) + 100 mV，之后只随实测上调；电流 = 平台
+  IBUS（保持期间只升）+100 mA。两者都取与厂商请求的较小值——只降不升，且不低于实测工作点 + 余量，
+  所以源仍在同一限流点工作，电池电流不变（不降功率）。
+* 60 s 后放行厂商的一步（PROBE）：源跟随（VBUS 升 ≥60 mV 且 ≥1/4，或 IBUS 升 >50 mA）或厂商不再升压
+  → 解除；该步已生效 ≥100 mV（或 4 步）仍不跟随 → 重新保持。任何时候 IBUS 比平台低 100 mA 以上立即
+  解除（源给得更少了，把请求还给厂商）。离开 TUNE（S6）或拔出（S14）复位。
+* `/sys/kernel/cpfix/source_limit`；dmesg `cpfix: source_limit:` 只在状态切换时各一行。
+
+### 12.3 测试（`tests/source_limit_test.c`，轨迹由 `tools/extract_tune_trace.py` 从原始日志提取）
+
+* klog_1130：保持开始于 42739.0、42819.5、42941.1，探测后 43008.1 重新保持；42742.5、42840.85 两次软复位
+  时处于保持，42612.1、42685.6 不在；每次修改都 ≤ 厂商请求且 ≥ 实测 + 余量；`source_limit=0` 不改任何请求。
+* observe_135w：46 次 TUNE 请求，0 次保持、0 次修改（负对照）。
+* klog_live 11-29：事件 A 不在保持；事件 B 在保持（第一次保持之后为反事实：厂商从保持值按日志步长起步，
+  日志请求顶在 P7 上限时按 +20 mV；实测值用日志值）。
+* 合成：解除（源恢复跟随）、IBUS 掉落解除、厂商降压直通、关闭、平稳/降压、跟随 2/3、升幅不足。
+
+### 12.4 验收与回退（未执行）
+
+同一 20 W 源充到平台后：`source_limit` 出现 `hold=1`，`sent` 电压比 `last_req` 低、电流约为 IBUS+100；
+dmesg `[pd_set_cap_xm] … mA:24xx`；IBUS 不低于保持前（±50 mA）；约每 60 s 一次 `probes` +1。135 W 源下
+`holds=0`。回退：`echo 0 > /sys/module/cpfix/parameters/source_limit`。

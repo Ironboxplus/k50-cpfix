@@ -12,6 +12,7 @@ Target: Redmi K50 (rubens), HyperOS OS2.0.10.0.ULNCNXM, kernel `5.10.209-android
 | `../tests/fixtures/vendor/mtk_pd_adapter.ko` | same ramdisk (2026-11-29 extraction of `output/cpfix/vendor_boot_b.img`), same scmversion; no srcversion in its modinfo. | 832d544cc822761533869cbe6d75c5cdb4c40367046fcb1c4e4fcefccc9acdf4 |
 | `../tests/fixtures/vendor/tcpc_class.ko` | same ramdisk, same scmversion; `srcversion=F425EFB0F08512D72606E21`, equal to the running module on 2026-11-29. | adafaac259f86faf7e21734499c8820557009e0af195c0e8aa5511fd967f8a5b |
 | `../tests/fixtures/logs/event_{a,b,c}.txt` | unmodified line ranges of the 2026-11-29 charge log (header line names the range); see `pd-softreset.md`. Scanned for MAC/serial/token patterns: 0 matches. | - |
+| `../tests/fixtures/traces/*.csv` | numbers only (time, VBUS, IBUS, request, raw code, PDM state, PD events), made by `tools/extract_tune_trace.py` from klog_1130.txt (2026-11-30), cpfix-observe-135w-klog.txt, klog_live.txt (2026-11-29) and the two event fixtures above. | - |
 
 The kernel has `CONFIG_MODVERSIONS=y`, `CONFIG_MODULE_SIG` unset, `CONFIG_CFI_CLANG=y`, `CONFIG_LTO_CLANG_FULL=y`, `CONFIG_SHADOW_CALL_STACK=y`, `CONFIG_TRIM_UNUSED_KSYMS=y`, `CONFIG_KPROBES=y`, `CONFIG_MODULE_UNLOAD=y`.
 With modversions the loader compares vermagic only after the release string, so a module built from another android12-5.10 tree loads if every imported CRC matches.

@@ -256,6 +256,12 @@ int main(void)
 	printf("hold at klog_1130 42612.092: %d, 42685.606: %d, 42742.527: %d, 42840.852: %d\n",
 	       hold_at(&r, 42612092), hold_at(&r, 42685606), hold_at(&r, 42742527), hold_at(&r, 42840852));
 	LE(1, r.holds, "klog_1130: the saturated TUNE sessions are held");
+	/* the 1.58 A ramp soft reset and the first ret 11 (source still following) are not
+	 * in a hold; the second ret 11 and the received soft reset (B) are */
+	EQ(hold_at(&r, 42612092), 0, "42612.092 soft reset during the ramp: no hold");
+	EQ(hold_at(&r, 42685606), 0, "42685.606 ret 11, source still following: no hold");
+	EQ(hold_at(&r, 42742527), 1, "42742.527 ret 11 in the 2.32 A plateau: held");
+	EQ(hold_at(&r, 42840852), 1, "42840.852 received soft reset in the plateau: held");
 	EQ(r.bad_up, 0, "klog_1130: never above the vendor request");
 	EQ(r.bad_low, 0, "klog_1130: never below the measured operating point + margin");
 	LE(r.max_hold_ms, CPFIX_SL_PROBE_MS + 10000, "klog_1130: every hold re-probes within 60 s (+1 cycle)");
@@ -272,6 +278,8 @@ int main(void)
 	printf("klog_live_1129: %d TUNE requests, %d holds, %d changed\n", r.tune_reqs, r.holds, r.changed);
 	EQ(r.bad_up + r.bad_low, 0, "klog_live 11-29: invariants");
 	printf("hold at 11-29 Event A 180.165: %d, Event B 359.213: %d\n", hold_at(&r, 180165), hold_at(&r, 359213));
+	EQ(hold_at(&r, 180165), 0, "11-29 Event A: no hold");
+	EQ(hold_at(&r, 359213), 1, "11-29 Event B (counterfactual after the first hold): held");
 
 	replay("tests/fixtures/traces/event_a_1129.csv", 1, &r, 1);
 	EQ(r.bad_up + r.bad_low, 0, "Event A 11-29: invariants");
