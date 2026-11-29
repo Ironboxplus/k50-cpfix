@@ -135,7 +135,7 @@ jobs:
             grep -qE "depends=(.*,)?$m(,.*)?\$" out/modinfo.txt || { echo "depends lacks $m"; exit 1; }
           done
           grep -q 'softdep=pre: tcpc_class$' out/modinfo.txt || { echo "softdep on tcpc_class missing"; exit 1; }
-          grep -qE "^version=$(cat VERSION)-" out/modinfo.txt || { echo "module version is not $(cat VERSION)"; exit 1; }
+          grep -qF " version=$(cat VERSION)-" out/modinfo.txt || { echo "module version is not $(cat VERSION)"; exit 1; }
           grep -q 'vermagic=.* SMP preempt mod_unload modversions aarch64' out/modinfo.txt
       - uses: actions/upload-artifact@v7
         with:
