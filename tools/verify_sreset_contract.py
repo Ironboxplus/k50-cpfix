@@ -14,6 +14,7 @@
   verify_sreset_contract.py --sreset-code 11      # negative control: must fail
   verify_sreset_contract.py --p11b-bias -4        # negative control: must fail
   verify_sreset_contract.py --p11c-bias -4        # negative control: must fail
+  verify_sreset_contract.py --p12-bias -4         # negative control: must fail
 """
 import argparse
 import struct
@@ -111,6 +112,7 @@ def main():
     ap.add_argument("--sreset-code", type=int, default=12)
     ap.add_argument("--p11b-bias", type=int, default=0)
     ap.add_argument("--p11c-bias", type=int, default=0)
+    ap.add_argument("--p12-bias", type=int, default=0)
     args = ap.parse_args()
     fx = ROOT / "tests/fixtures/vendor"
     tcpc = Module(fx / "tcpc_class.ko")
@@ -223,6 +225,23 @@ def main():
     words(pdm, cc, 0x150, [0x52800034])
     assert branch_target(pdm, cc, 0x158) == 0xc8
     print("ok pdm_check_condition: pd_soft_reset HOLD before every other check, P11c on its CBZ")
+
+    # P12: both TUNE request paths (quiet, and logging via +0x1374) reach +0x1270 with
+    # W20 = mV, W21 = mA, copied into the call arguments right after.
+    p12 = next(p for p in parse_def(ROOT / "kernel/patchpoints.def") if p["id"] == "P12")
+    assert (p12["module"], p12["symbol"]) == ("pd_cp_manager", sm)
+    off = p12["offset"] + args.p12_bias
+    words(pdm, sm, off, [0x52800061, 0x2a1403e2, 0x2a1503e3])   # P12, mov w2,w20, mov w3,w21
+    assert off == 0x1270, "P12 must be the MOV W1,#3 both paths share"
+    assert branch_target(pdm, sm, 0x1264) == 0x1374
+    words(pdm, sm, 0x137c, [0x2a1403e1, 0x2a1503e2])          # printk(fmt, w20, w21)
+    assert branch_target(pdm, sm, 0x1388) == 0x1268
+    untouched(pdm, sm, 0x1374, 0x1388, 20)
+    untouched(pdm, sm, 0x1374, 0x1388, 21)
+    # the measurements P12 reads are the operands of the P7 clamp in the same cycle
+    words(pdm, sm, 0xc9c, [0xb9425268])                       # ldr w8, [x19,#0x250] total_ibus
+    words(pdm, sm, 0xca8, [0xb9423e6a])                       # ldr w10, [x19,#0x23c] master_cp_vbus
+    print("ok P12: TUNE request W20/W21 at pdm_main_sm+0x1270 on both paths")
     print("soft-reset binary contract verified")
 
 

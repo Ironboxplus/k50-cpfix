@@ -181,6 +181,9 @@ static int cpfix_pre_start_dispatch(struct kprobe *p, struct pt_regs *r)
 	cp_start.published_available = true;
 out:
 	raw_spin_unlock_irqrestore(&cp_start_lock, irq);
+	/* P12: a TUNE session that ended (or a RECOVER above) starts the next one free */
+	if (cp_start_int(base, 0x218) != CPFIX_PDM_TUNE)
+		cpfix_sl_forget();
 	return 0;
 }
 
@@ -225,6 +228,7 @@ static int cpfix_pre_start_detached(struct kprobe *p, struct pt_regs *r)
 		cp_start.published_available = false;
 		cp_start.detaches++;
 		cpfix_sreset_forget();
+		cpfix_sl_forget();
 	}
 	raw_spin_unlock_irqrestore(&cp_start_lock, irq);
 	return 0;

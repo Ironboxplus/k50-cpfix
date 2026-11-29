@@ -48,9 +48,6 @@ uint8_t tcpm_inquire_pd_pe_ready(struct tcpc_device *tcpc);
 bool tcpm_inquire_pd_connected(struct tcpc_device *tcpc);
 uint8_t tcpm_inquire_pd_state_curr(struct tcpc_device *tcpc);
 int tcpm_dpm_pd_hard_reset(struct tcpc_device *tcpc, const struct tcp_dpm_event_cb_data *cb_data);
-int register_tcp_dev_notifier(struct tcpc_device *tcpc, struct notifier_block *nb, uint8_t flags);
-int unregister_tcp_dev_notifier(struct tcpc_device *tcpc, struct notifier_block *nb, uint8_t flags);
-#define CPFIX_TCP_NOTIFY_ALL 0xf	/* TCP_NOTIFY_TYPE_{MODE,VBUS,USB,MISC}, as mtk_pd_adapter */
 
 /* Set once by the poll (process context); the P11c probe reads it with READ_ONCE.
  * tcpc_dev_get_by_name keeps a device reference, as for mtk_pd_adapter; never dropped. */
@@ -84,14 +81,25 @@ static void cpfix_kick(void)
 	mutex_unlock(&cpfix_lock);
 }
 
-/* Run the work now unless it is already queued (tcpc notifier, may be frequent).
- * No mutex: the caller's context is the notifier's; queue_delayed_work is IRQ-safe.
- * cpfix_exit cancels the work again after unregistering the notifier. */
-static void cpfix_wake(void)
+/*
+ * A power_supply change other than the battery's (charger attach first of all)
+ * runs a stopped poll at once, so charging starts with a fresh temperature sample.
+ * The chain is atomic: no mutex, queue_delayed_work is IRQ-safe and leaves a queued
+ * poll at its time. cpfix_exit cancels the work again after unregistering.
+ */
+static int cpfix_psy_notify(struct notifier_block *nb, unsigned long event, void *data)
 {
+	struct power_supply *psy = data;
+
+	if (psy && psy->desc && psy->desc->type == POWER_SUPPLY_TYPE_BATTERY)
+		return NOTIFY_DONE;
 	if (READ_ONCE(cpfix_ready))
 		queue_delayed_work(system_power_efficient_wq, &cpfix_work, 0);
+	return NOTIFY_DONE;
 }
+
+static struct notifier_block cpfix_psy_nb = { .notifier_call = cpfix_psy_notify };
+static bool cpfix_psy_nb_ok;
 
 static int cpfix_param_set(const char *buf, const struct kernel_param *kp)
 {
@@ -291,8 +299,10 @@ static int cpfix_pre_p10(struct kprobe *p, struct pt_regs *regs)
 }
 
 static void cpfix_sreset_forget(void);
+static void cpfix_sl_forget(void);
 #include "cpfix_startup_hooks.h"
 #include "cpfix_sreset_hooks.h"
+#include "cpfix_srclim_hooks.h"
 #include "cpfix_pdr.h"
 
 static struct cpfix_point cpfix_points[] = {
@@ -389,7 +399,7 @@ static void cpfix_work_fn(struct work_struct *work)
 	cpfix_apply_cap();
 	/* with no charger attached nothing here needs a period: the cap vote stays,
 	 * the temperature is only used for charging votes, and a stale one (> 10 s)
-	 * already counts as hot; attach restarts this through the tcpc notifier */
+	 * already counts as hot; attach restarts this through the power_supply notifier */
 	WRITE_ONCE(cpfix_polling, cpfix_pdr_poll());
 	if (READ_ONCE(cpfix_polling))
 		queue_delayed_work(system_power_efficient_wq, &cpfix_work,
@@ -414,6 +424,9 @@ static ssize_t patches_show(struct kobject *kobj, struct kobj_attribute *attr, c
 			point_state = "observe";
 		/* P11a only records; P11b/P11c change a register only with a soft-reset budget */
 		if (pt->handler == cpfix_pre_p11_capture && READ_ONCE(cp_enable))
+			point_state = "observe";
+		if (pt->handler == cpfix_pre_p12_request && READ_ONCE(cp_enable) &&
+		    !READ_ONCE(cp_source_limit))
 			point_state = "observe";
 		if ((pt->handler == cpfix_pre_p11_tune_failed ||
 		     pt->handler == cpfix_pre_p11c_flag_hold) && READ_ONCE(cp_enable) &&
@@ -479,6 +492,7 @@ static struct kobj_attribute cpfix_attr_version = __ATTR_RO(version);
 static struct kobj_attribute cpfix_attr_startup = __ATTR_RO(startup);
 static struct kobj_attribute cpfix_attr_softreset = __ATTR_RO(softreset);
 static struct kobj_attribute cpfix_attr_pd_recovery = __ATTR_RO(pd_recovery);
+static struct kobj_attribute cpfix_attr_source_limit = __ATTR_RO(source_limit);
 
 static struct attribute *cpfix_attrs[] = {
 	&cpfix_attr_patches.attr,
@@ -492,6 +506,7 @@ static struct attribute *cpfix_attrs[] = {
 	&cpfix_attr_startup.attr,
 	&cpfix_attr_softreset.attr,
 	&cpfix_attr_pd_recovery.attr,
+	&cpfix_attr_source_limit.attr,
 	NULL,
 };
 
@@ -535,6 +550,11 @@ static int __init cpfix_init(void)
 	WRITE_ONCE(cpfix_ready, true);
 	queue_delayed_work(system_power_efficient_wq, &cpfix_work, 0);
 	mutex_unlock(&cpfix_lock);
+	/* without it the poll never stops (cpfix_poll_keep) */
+	ret = power_supply_reg_notifier(&cpfix_psy_nb);
+	cpfix_psy_nb_ok = !ret;
+	if (ret)
+		pr_warn("power_supply_reg_notifier: %d, polling continuously\n", ret);
 
 	WRITE_ONCE(cpfix_armed, true);
 	pr_info("%s armed, %zu patch points, enable=%d\n", CPFIX_VERSION,
@@ -558,9 +578,9 @@ static void __exit cpfix_exit(void)
 	mutex_unlock(&cpfix_lock);
 	/* stop the work first so it cannot vote again after the revoke */
 	cancel_delayed_work_sync(&cpfix_work);
-	/* the work registered it and is stopped; srcu waits for a running callback */
-	if (cpfix_tcp_nb_ok)
-		unregister_tcp_dev_notifier(cpfix_tcpc, &cpfix_tcp_nb, CPFIX_TCP_NOTIFY_ALL);
+	/* returns after a running callback (atomic chain, RCU) */
+	if (cpfix_psy_nb_ok)
+		power_supply_unreg_notifier(&cpfix_psy_nb);
 	/* a callback that saw cpfix_ready before it was cleared may have queued it */
 	cancel_delayed_work_sync(&cpfix_work);
 	/* the poll queues the hard reset; it is stopped, so this one is the last */

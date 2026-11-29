@@ -36,6 +36,7 @@ static void test_param_table(void)
 		{ "hvchg_icl_ma", 2000, 500, 2000, 0 },
 		{ "sreset_limit", 3, 2, 10, 1 },
 		{ "pd_recovery", 1, 0, 1, 0 },		/* emergency off-switch only */
+		{ "source_limit", 1, 0, 1, 0 },		/* P12, off-switch */
 	};
 	unsigned int i, j, n = sizeof(params) / sizeof(params[0]);
 

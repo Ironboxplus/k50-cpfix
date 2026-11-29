@@ -6,7 +6,7 @@
  * mtk_pd_adapter:pd_send_hardreset and `echo 5 > pd_test` make. Process context
  * only: the inquiry runs in the 2 s poll, the blocking hard reset (up to 3.5 s in
  * tcpm_put_tcp_dpm_event_bk) in its own work item. No kprobe is involved. The
- * poll stops while no charger is attached; a tcpc notifier restarts it.
+ * poll stops while no charger is attached; a power_supply notifier restarts it.
  */
 
 /* tcpc_class prototypes and cpfix_tcpc are declared in cpfix.c (P11c reads it too) */
@@ -34,18 +34,6 @@ static void cpfix_pdr_work_fn(struct work_struct *work)
 	pr_warn("pd_recovery: hard reset returned %d\n", ret);
 }
 
-/* Any Type-C / PD notification (attach first of all) restarts a stopped poll at
- * once, so the temperature cache is fresh when charging starts. srcu chain:
- * process context. A poll already queued keeps its time. */
-static int cpfix_tcp_notify(struct notifier_block *nb, unsigned long event, void *data)
-{
-	cpfix_wake();
-	return NOTIFY_OK;
-}
-
-static struct notifier_block cpfix_tcp_nb = { .notifier_call = cpfix_tcp_notify };
-static bool cpfix_tcp_nb_ok;
-
 /*
  * One poll; returns 1 while the 2 s poll should go on (cpfix_poll_keep). The PE
  * is read only while attached in a connection that had pd_type 4 (cpfix_pdr_watch).
@@ -54,7 +42,7 @@ static int cpfix_pdr_poll(void)
 {
 	unsigned long irq, detaches, restored, not_restored;
 	bool published;
-	int pd_type, enabled, attach, pe_ready = 0, on, watch, ret;
+	int pd_type, enabled, attach, pe_ready = 0, on, watch;
 	unsigned int now = jiffies_to_msecs(jiffies);
 	enum cpfix_pdr_action act;
 
@@ -62,21 +50,11 @@ static int cpfix_pdr_poll(void)
 		WRITE_ONCE(cpfix_tcpc, tcpc_dev_get_by_name(CPFIX_TCPC_NAME));
 		if (!cpfix_tcpc) {
 			if (!cp_pdr.lookup_logged)
-				pr_warn("pd_recovery: %s not found, retrying
-", CPFIX_TCPC_NAME);
+				pr_warn("pd_recovery: %s not found, retrying\n", CPFIX_TCPC_NAME);
 			cp_pdr.lookup_logged = true;
 			return cpfix_poll_keep(0, 0, -1);
 		}
-		pr_info("pd_recovery: %s found
-", CPFIX_TCPC_NAME);
-	}
-	if (!cpfix_tcp_nb_ok) {
-		/* all four notifier types, as mtk_pd_adapter_probe registers (flags 0xf) */
-		ret = register_tcp_dev_notifier(cpfix_tcpc, &cpfix_tcp_nb, CPFIX_TCP_NOTIFY_ALL);
-		cpfix_tcp_nb_ok = !ret;
-		if (ret)
-			pr_warn("poll: register_tcp_dev_notifier: %d, polling continuously
-", ret);
+		pr_info("pd_recovery: %s found\n", CPFIX_TCPC_NAME);
 	}
 	/* the latest S6 sample of the PDM and the S14 detach count */
 	raw_spin_lock_irqsave(&cp_start_lock, irq);
@@ -114,21 +92,18 @@ static int cpfix_pdr_poll(void)
 			     watch ? cpfix_pdr_link(attach, pe_ready) : CP_PDR_GONE,
 			     cp_pdr.pumps_off, now);
 	if (cp_pdr.s.restored != restored)
-		pr_info("pd_recovery: PE ready %u ms after the hard reset
-", cp_pdr.s.last_restore_ms);
+		pr_info("pd_recovery: PE ready %u ms after the hard reset\n", cp_pdr.s.last_restore_ms);
 	if (cp_pdr.s.not_restored != not_restored)
-		pr_warn("pd_recovery: PE still not ready %u ms after the hard reset
-",
+		pr_warn("pd_recovery: PE still not ready %u ms after the hard reset\n",
 			CPFIX_PDR_WINDOW_MS);
 	if (act == CP_PDR_HARD_RESET) {
 		pr_warn("pd_recovery: PE not ready for %u ms after a PPS contract, pumps off, "
-			"pe_state %d: hard reset %d of this connection
-",
+			"pe_state %d: hard reset %d of this connection\n",
 			now - cp_pdr.s.lost_since, cp_pdr.pe_state, cp_pdr.s.attempts);
 		queue_work(system_long_wq, &cpfix_pdr_work);
 	}
 	mutex_unlock(&cp_pdr_lock);
-	return cpfix_poll_keep(1, cpfix_tcp_nb_ok, attach);
+	return cpfix_poll_keep(1, cpfix_psy_nb_ok, attach);
 }
 
 static ssize_t pd_recovery_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
@@ -141,7 +116,7 @@ static ssize_t pd_recovery_show(struct kobject *kobj, struct kobj_attribute *att
 		"on=%d tcpc=%d attach=%d pe_ready=%d pd_connected=%d pe_state=%d apdo_seen=%d "
 		"pumps_off=%d lost_ms=%ld attempts=%d hard_resets=%lu restored=%lu not_restored=%lu "
 		"pending=%d ret_valid=%d last_ret=%d last_age_ms=%ld last_restore_ms=%u sample_age_ms=%ld "
-		"polling=%d tcp_notifier=%d\n",
+		"polling=%d psy_notifier=%d\n",
 		READ_ONCE(cp_enable) && READ_ONCE(cp_pd_recovery), cpfix_tcpc != NULL,
 		cp_pdr.attach, cp_pdr.pe_ready, cp_pdr.pd_connected, cp_pdr.pe_state,
 		cp_pdr.apdo_seen, cp_pdr.pumps_off,
@@ -150,7 +125,7 @@ static ssize_t pd_recovery_show(struct kobject *kobj, struct kobj_attribute *att
 		cp_pdr.ret_valid, cp_pdr.last_ret,
 		cp_pdr.s.have_last ? (long)(now - cp_pdr.s.last_ms) : -1L, cp_pdr.s.last_restore_ms,
 		cp_pdr.sampled ? (long)jiffies_to_msecs(jiffies - cp_pdr.stamp) : -1L,
-		READ_ONCE(cpfix_polling), cpfix_tcp_nb_ok);
+		READ_ONCE(cpfix_polling), cpfix_psy_nb_ok);
 	mutex_unlock(&cp_pdr_lock);
 	return n;
 }

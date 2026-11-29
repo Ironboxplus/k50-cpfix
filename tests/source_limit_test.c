@@ -1,0 +1,235 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * P12 source-limit adaptation replayed on real device traces
+ * (tests/fixtures/traces/*.csv, made by tools/extract_tune_trace.py):
+ *   klog_1130      20 W-class PPS source, APDO 3.3-11 V / 4.5 A, IBUS never above 2.44 A
+ *   observe_135w   135 W source, the same phone and port: the source follows
+ *   event_{a,b}_1129  the 2026-11-29 soft-reset events (short ranges)
+ * Each TUNE request (R row) goes through cpfix_sl_step with the latest measurement
+ * (M row) and the last accepted request. Up to the first hold the replay is exactly
+ * what the probe would have seen; after it the vendor would step from the held
+ * value instead, by the same final_step * 20 mV, so the detector sees the same
+ * steps; the measurements stay those of a source sitting in its current limit.
+ * Prints one line per soft reset / TUNE exit with the hold state at that moment.
+ */
+#include <stdlib.h>
+#include <string.h>
+#include "check.h"
+#include "cpfix_policy.h"
+
+struct replay {
+	int holds, changed, bad_up, bad_low, tune_reqs;
+	int hold_at_ms[64], nhold;
+	unsigned int max_hold_ms;	/* longest single hold */
+	unsigned long probes, drops;
+};
+
+static int in_hold_at(const char *name, unsigned int t, const struct cpfix_sl *s)
+{
+	(void)name;
+	(void)t;
+	return s->mode == CP_SL_HOLD;
+}
+
+static void replay(const char *path, int on, struct replay *o, int print)
+{
+	FILE *f = fopen(path, "r");
+	char line[256], kind[32], a[32], b[32];
+	struct cpfix_sl s = { 0 };
+	int tune = 0, vbus = 0, ibus = 0, last = 0, mv, ma, ret, omv, oma, v;
+	unsigned int t, hold_start = 0;
+	enum cpfix_sl_mode prev = CP_SL_FREE;
+
+	memset(o, 0, sizeof(*o));
+	if (!f) {
+		printf("FAIL cannot open %s\n", path);
+		failed++;
+		return;
+	}
+	while (fgets(line, sizeof(line), f)) {
+		switch (line[0]) {
+		case 'M':
+			sscanf(line, "M,%u,%d,%d", &t, &vbus, &ibus);
+			break;
+		case 'S':
+			sscanf(line, "S,%u,%31[^,],%31[^,\n]", &t, a, b);
+			if (tune && strcmp(b, "TUNE") && print)
+				printf("  %s %u.%03u TUNE -> %s  hold=%d hold_mv=%d cap_ma=%d vbus=%d ibus=%d\n",
+				       path, t / 1000, t % 1000, b, in_hold_at(path, t, &s),
+				       s.mode == CP_SL_HOLD ? s.hold_mv : 0,
+				       s.mode == CP_SL_HOLD ? s.plateau + CPFIX_SL_I_MARGIN_MA : 0, vbus, ibus);
+			tune = !strcmp(b, "TUNE");
+			if (!tune)
+				cpfix_sl_reset(&s);	/* S6 outside TUNE */
+			break;
+		case 'E':
+			sscanf(line, "E,%u,%31[^,\n]", &t, kind);
+			if (print && (!strcmp(kind, "sreset_recv") || !strcmp(kind, "hreset") ||
+				      !strcmp(kind, "flag_hold") || !strcmp(kind, "adapter_error")))
+				printf("  %s %u.%03u %-13s tune=%d hold=%d hold_mv=%d cap_ma=%d vbus=%d ibus=%d\n",
+				       path, t / 1000, t % 1000, kind, tune, in_hold_at(path, t, &s),
+				       s.mode == CP_SL_HOLD ? s.hold_mv : 0,
+				       s.mode == CP_SL_HOLD ? s.plateau + CPFIX_SL_I_MARGIN_MA : 0, vbus, ibus);
+			if (!strcmp(kind, "pd_state")) {
+				sscanf(line, "E,%u,pd_state,%d", &t, &v);
+				cpfix_sl_reset(&s);	/* new contract or detach */
+			}
+			break;
+		case 'R':
+			sscanf(line, "R,%u,%d,%d,%d", &t, &mv, &ma, &ret);
+			if (tune && mv > 5000) {
+				o->tune_reqs++;
+				cpfix_sl_step(&s, on, mv, ma, last, vbus, ibus, t, &omv, &oma);
+				if (s.mode == CP_SL_HOLD && prev != CP_SL_HOLD) {
+					hold_start = t;
+					if (o->nhold < 64)
+						o->hold_at_ms[o->nhold++] = (int)(t / 1000);
+					if (print)
+						printf("  %s %u.%03u hold: req %d/%d -> %d/%d (vbus %d ibus %d, onset req %d vbus %d)\n",
+						       path, t / 1000, t % 1000, mv, ma, omv, oma, vbus, ibus,
+						       s.req0, s.vbus0);
+				}
+				if (s.mode != CP_SL_HOLD && prev == CP_SL_HOLD && t - hold_start > o->max_hold_ms)
+					o->max_hold_ms = t - hold_start;
+				prev = s.mode;
+				if (omv != mv || oma != ma) {
+					o->changed++;
+					/* never above the vendor, never below the measured point */
+					if (omv > mv || oma > ma)
+						o->bad_up++;
+					if ((omv != mv && omv < vbus + CPFIX_SL_V_MARGIN_MV) ||
+					    (oma != ma && oma < ibus + CPFIX_SL_I_MARGIN_MA))
+						o->bad_low++;
+				}
+			}
+			if (!ret)
+				last = mv;
+			break;
+		}
+	}
+	fclose(f);
+	o->holds = (int)s.holds;	/* counts survive resets */
+	o->probes = s.probes;
+	o->drops = s.drops;
+}
+
+/* Synthetic: a held source that recovers (follows the request again) is released
+ * by the next probe and not held again; one that delivers less is released at once. */
+static void test_release(void)
+{
+	struct cpfix_sl s = { 0 };
+	int t, req = 9000, last = 9000, vbus = 8750, ibus = 2330, omv, oma, i;
+
+	for (i = 0; i < 4; i++) {
+		req = last + 60;
+		cpfix_sl_step(&s, 1, req, 4500, last, vbus, ibus, 1000 + i * 7000, &omv, &oma);
+		last = omv;
+	}
+	EQ(s.mode, CP_SL_HOLD, "4 steps of +60 mV, VBUS and IBUS flat: hold");
+	EQ(oma, 2330 + CPFIX_SL_I_MARGIN_MA, "current request = plateau + margin");
+	EQ(omv, 9000 + CPFIX_SL_V_MARGIN_MV, "voltage = onset request (gap 250 mV) + margin");
+	/* the vendor keeps asking for more: held (hold began at 22000) */
+	for (t = 29000; t < 22000 + (int)CPFIX_SL_PROBE_MS; t += 7000) {
+		cpfix_sl_step(&s, 1, last + 60, 4500, last, vbus, ibus, t, &omv, &oma);
+		EQ(omv, 9100, "held at %d", t);
+		last = omv;
+	}
+	/* probe: the vendor's step goes out unchanged */
+	cpfix_sl_step(&s, 1, last + 60, 4500, last, vbus, ibus, 22000 + CPFIX_SL_PROBE_MS, &omv, &oma);
+	EQ(omv, 9160, "probe: vendor request");
+	EQ(oma, 4500, "probe: vendor current");
+	EQ(s.probes, 1, "one probe");
+	last = omv;
+	/* the source now follows: VBUS and IBUS rise with the request */
+	for (i = 0; i < 12; i++) {
+		vbus += 55; ibus += 40;
+		cpfix_sl_step(&s, 1, last + 60, 4500, last, vbus, ibus, 89000 + i * 7000, &omv, &oma);
+		EQ(omv, last + 60, "following source not held (%d)", i);
+		last = omv;
+	}
+	EQ(s.mode, CP_SL_FREE, "released");
+	/* a held source that delivers 100+ mA less is released immediately */
+	s = (struct cpfix_sl){ 0 };
+	last = 9000; vbus = 8750; ibus = 2330;
+	for (i = 0; i < 4; i++) {
+		cpfix_sl_step(&s, 1, last + 60, 4500, last, vbus, ibus, i * 7000, &omv, &oma);
+		last = omv;
+	}
+	EQ(s.mode, CP_SL_HOLD, "held");
+	cpfix_sl_step(&s, 1, last + 60, 4500, last, vbus, 2229, 30000, &omv, &oma);
+	EQ(s.mode, CP_SL_FREE, "IBUS 101 mA below the plateau: released");
+	EQ(omv, last + 60, "the vendor request goes out");
+	EQ(s.drops, 1, "drop counted");
+	/* the vendor stepping down is always passed through */
+	s = (struct cpfix_sl){ 0 };
+	last = 9000;
+	for (i = 0; i < 4; i++) {
+		cpfix_sl_step(&s, 1, last + 60, 4500, last, 8750, 2330, i * 7000, &omv, &oma);
+		last = omv;
+	}
+	cpfix_sl_step(&s, 1, 8900, 3000, last, 8750, 2330, 30000, &omv, &oma);
+	EQ(omv, 8900, "vendor below the hold: vendor voltage");
+	EQ(oma, 2430, "vendor current above the cap: cap");
+	cpfix_sl_step(&s, 1, 8900, 2000, last, 8750, 2330, 37000, &omv, &oma);
+	EQ(oma, 2000, "vendor current below the cap: vendor");
+	/* negative controls: off; not up-steps; source following; too small a rise */
+	s = (struct cpfix_sl){ 0 };
+	last = 9000;
+	for (i = 0; i < 20; i++) {
+		cpfix_sl_step(&s, 0, last + 60, 4500, last, 8750, 2330, i * 7000, &omv, &oma);
+		last = omv;
+	}
+	EQ(s.mode, CP_SL_FREE, "source_limit=0: never");
+	EQ(omv, last, "source_limit=0: vendor request");
+	s = (struct cpfix_sl){ 0 };
+	for (i = 0; i < 20; i++)
+		cpfix_sl_step(&s, 1, 9000 - (i & 1) * 20, 4500, 9000, 8750, 2330, i * 7000, &omv, &oma);
+	EQ(s.mode, CP_SL_FREE, "steady or down steps: never");
+	s = (struct cpfix_sl){ 0 };
+	last = 8000; vbus = 7800; ibus = 1500;
+	for (i = 0; i < 20; i++) {
+		vbus += 40; ibus += 20;
+		cpfix_sl_step(&s, 1, last + 60, 4500, last, vbus, ibus, i * 7000, &omv, &oma);
+		last = omv;
+	}
+	EQ(s.mode, CP_SL_FREE, "source following at 2/3 of the step: never");
+	s = (struct cpfix_sl){ 0 };
+	last = 9000;
+	for (i = 0; i < 4; i++) {
+		cpfix_sl_step(&s, 1, last + 20, 4500, last, 8750, 2330, i * 7000, &omv, &oma);
+		last = omv;
+	}
+	EQ(s.mode, CP_SL_FREE, "4 x 20 mV = 80 mV: below the rise threshold");
+}
+
+int main(void)
+{
+	struct replay r, off;
+
+	test_release();
+
+	replay("tests/fixtures/traces/klog_1130.csv", 1, &r, 1);
+	printf("klog_1130: %d TUNE requests, %d holds at", r.tune_reqs, r.holds);
+	for (int i = 0; i < r.nhold; i++)
+		printf(" %d", r.hold_at_ms[i]);
+	printf(" s; %d changed, %lu probes, %lu drops, longest hold %u ms\n",
+	       r.changed, r.probes, r.drops, r.max_hold_ms);
+	LE(1, r.holds, "klog_1130: the saturated TUNE sessions are held");
+	EQ(r.bad_up, 0, "klog_1130: never above the vendor request");
+	EQ(r.bad_low, 0, "klog_1130: never below the measured operating point + margin");
+	LE(r.max_hold_ms, CPFIX_SL_PROBE_MS + 10000, "klog_1130: every hold re-probes within 60 s (+1 cycle)");
+	replay("tests/fixtures/traces/klog_1130.csv", 0, &off, 0);
+	EQ(off.changed, 0, "klog_1130 with source_limit=0: vendor requests unchanged");
+
+	replay("tests/fixtures/traces/observe_135w.csv", 1, &r, 1);
+	printf("observe_135w: %d TUNE requests, %d holds, %d changed\n", r.tune_reqs, r.holds, r.changed);
+	LE(10, r.tune_reqs, "135 W: TUNE requests replayed");
+	EQ(r.holds, 0, "135 W source follows: no hold");
+	EQ(r.changed, 0, "135 W: every request unchanged");
+
+	replay("tests/fixtures/traces/event_a_1129.csv", 1, &r, 1);
+	EQ(r.bad_up + r.bad_low, 0, "Event A 11-29: invariants");
+	replay("tests/fixtures/traces/event_b_1129.csv", 1, &r, 1);
+	EQ(r.bad_up + r.bad_low, 0, "Event B 11-29: invariants");
+	return check_report();
+}

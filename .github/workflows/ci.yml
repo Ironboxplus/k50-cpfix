@@ -170,6 +170,12 @@ jobs:
           mkdir -p out
           gcc -std=c11 -Wall -Wextra -Werror -I kernel -I tests -o out/startup_test tests/startup_test.c
           ./out/startup_test
+      - name: Source-limit adaptation replayed on the klog_1130 / 135 W / 11-29 traces
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p out
+          gcc -std=c11 -Wall -Wextra -Werror -I kernel -I tests -o out/source_limit_test tests/source_limit_test.c
+          ./out/source_limit_test
       - name: Tune clamp simulation (sources A-D, static-clamp negative controls)
         if: ${{ !cancelled() }}
         run: |
@@ -202,6 +208,9 @@ jobs:
           fi
           if python tools/verify_sreset_contract.py --p11c-bias -4; then
             echo "P11c one instruction early accepted"; exit 1
+          fi
+          if python tools/verify_sreset_contract.py --p12-bias -4; then
+            echo "P12 one instruction early accepted"; exit 1
           fi
           echo "negative control: rejected as expected"
       - name: Device events of 2026-11-29 in the log fixtures

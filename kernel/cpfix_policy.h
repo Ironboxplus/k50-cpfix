@@ -29,7 +29,8 @@
 	X(fv_ceiling_mv, 4440, 4000, 4440, 0)          \
 	X(hvchg_icl_ma, 2000, 500, 2000, 0)            \
 	X(sreset_limit, 3, 2, 10, 1)                   \
-	X(pd_recovery, 1, 0, 1, 0)
+	X(pd_recovery, 1, 0, 1, 0)                     \
+	X(source_limit, 1, 0, 1, 0)
 
 #define CPFIX_TEMP_MAX_AGE_MS 10000	/* older battery temperature counts as hot */
 #define CPFIX_BAND_MIN_GAP 10		/* batt_temp_lo <= batt_temp_hi - 10 (0.1 degC) */
@@ -247,6 +248,113 @@ cpfix_pdr_step(struct cpfix_pdr *s, int on, int apdo_seen, enum cpfix_pdr_link l
 	s->pending_since = now_ms;
 	s->hard_resets++;
 	return CP_PDR_HARD_RESET;
+}
+
+/*
+ * P12 source-limit adaptation (device/pd-softreset.md section 12). In TUNE the
+ * vendor keeps adding final_step * 20 mV to the last accepted request while a
+ * source in its own current limit no longer follows: klog_1130 shows the request
+ * climbing to 10.1 V at 4500 mA while VBUS stays near 8.8 V and IBUS near 2.33 A.
+ * Once that is seen, the request is held at the operating point the source
+ * actually delivers (voltage gap at the onset + margin, current plateau + margin),
+ * never above the vendor's own request and never below the measured point.
+ */
+#define CPFIX_SL_STEPS 4		/* consecutive up-steps ... */
+#define CPFIX_SL_RISE_MV 200		/* ... raising the request at least this much ... */
+#define CPFIX_SL_IBUS_FLAT_MA 50	/* ... with IBUS up by no more than this, VBUS < 1/4 */
+#define CPFIX_SL_V_MARGIN_MV 100
+#define CPFIX_SL_I_MARGIN_MA 100
+#define CPFIX_SL_DROP_MA 100		/* IBUS this far below the plateau: release */
+#define CPFIX_SL_PROBE_MS 60000U	/* held this long: release and detect again */
+
+enum cpfix_sl_mode { CP_SL_FREE, CP_SL_HOLD };
+
+struct cpfix_sl {
+	enum cpfix_sl_mode mode;
+	int n, req0, vbus0, ibus0, peak;	/* current streak of up-steps */
+	int gap, hold_mv, plateau;		/* HOLD */
+	unsigned int since;			/* HOLD start, ms (wrapping) */
+	unsigned long holds, probes, drops;
+};
+
+static inline void cpfix_sl_reset(struct cpfix_sl *s)
+{
+	s->mode = CP_SL_FREE;
+	s->n = 0;
+}
+
+static inline int cpfix_max(int a, int b)
+{
+	return a > b ? a : b;
+}
+
+static inline int cpfix_min(int a, int b)
+{
+	return a < b ? a : b;
+}
+
+/*
+ * One TUNE request. req/ma: what the vendor is about to request; last: the last
+ * accepted request (pdm+0x28c); vbus/ibus: master_cp_vbus and total_ibus of this
+ * cycle. *out_mv / *out_ma: the request to send, never above req / ma.
+ */
+static inline void cpfix_sl_step(struct cpfix_sl *s, int on, int req, int ma, int last,
+				 int vbus, int ibus, unsigned int now_ms, int *out_mv, int *out_ma)
+{
+	int rise;
+
+	*out_mv = req;
+	*out_ma = ma;
+	if (!on) {
+		cpfix_sl_reset(s);
+		return;
+	}
+	if (s->mode == CP_SL_HOLD) {
+		if (now_ms - s->since >= CPFIX_SL_PROBE_MS) {
+			s->probes++;		/* the vendor's step goes out; detect again */
+			cpfix_sl_reset(s);
+			return;
+		}
+		if (ibus < s->plateau - CPFIX_SL_DROP_MA) {
+			s->drops++;		/* less delivered than held for: give it back */
+			cpfix_sl_reset(s);
+			return;
+		}
+		s->plateau = cpfix_max(s->plateau, ibus);
+		s->hold_mv = cpfix_max(s->hold_mv, vbus + s->gap + CPFIX_SL_V_MARGIN_MV);
+		*out_mv = cpfix_min(req, s->hold_mv);
+		*out_ma = cpfix_min(ma, s->plateau + CPFIX_SL_I_MARGIN_MA);
+		return;
+	}
+	if (req <= last) {			/* not an up-step: no streak */
+		s->n = 0;
+		return;
+	}
+	if (s->n) {
+		rise = req - s->req0;
+		/* the source followed (or delivered more): restart the streak here */
+		if ((vbus - s->vbus0) * 4 >= rise || ibus - s->ibus0 > CPFIX_SL_IBUS_FLAT_MA)
+			s->n = 0;
+	}
+	if (!s->n) {
+		s->req0 = last;
+		s->vbus0 = vbus;
+		s->ibus0 = ibus;
+		s->peak = ibus;
+	}
+	s->n++;
+	s->peak = cpfix_max(s->peak, ibus);
+	rise = req - s->req0;
+	if (s->n < CPFIX_SL_STEPS || rise < CPFIX_SL_RISE_MV)
+		return;
+	s->mode = CP_SL_HOLD;
+	s->holds++;
+	s->since = now_ms;
+	s->gap = cpfix_max(s->req0 - s->vbus0, 0);
+	s->plateau = s->peak;
+	s->hold_mv = cpfix_max(s->req0, vbus + s->gap) + CPFIX_SL_V_MARGIN_MV;
+	*out_mv = cpfix_min(req, s->hold_mv);
+	*out_ma = cpfix_min(ma, s->plateau + CPFIX_SL_I_MARGIN_MA);
 }
 
 static inline int cpfix_streq(const char *a, const char *b)

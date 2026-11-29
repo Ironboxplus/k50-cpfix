@@ -77,6 +77,9 @@ object Params {
         Param("pd_recovery", 1, 0, 1, false, "PD 掉线后自动恢复",
             "原厂充电器不再应答后只剩 Type-C 5 V，直到重新插拔；开 = 泵已关、PE 10 s 未就绪时发一次 Hard Reset",
             isSwitch = true),
+        Param("source_limit", 1, 0, 1, false, "适配充电器实际输出",
+            "原厂在充电器限流后仍不断抬高请求电压、按 APDO 最大电流请求；开 = 改为请求充电器实际给出的电压/电流，不降功率，60 s 重新试探",
+            isSwitch = true),
     )
 
     /** Shown on the settings page. */
