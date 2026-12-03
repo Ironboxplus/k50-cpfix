@@ -150,14 +150,16 @@ class TimelineGeom(val width: Float, d: Density, val range: Ranges = Ranges()) {
         val drop = v("fv_drop_max_mv")
         val fv = min(ceil, Vendor.DT_FV_MV - min(Vendor.CYCLE_DROP_MV.toFloat(), drop))
         val entry = fv - v("entry_vbat_margin_mv")
-        add(Knob("fv_ceiling_mv", clampY(vy(ceil), vTop, vBottom), f2(ceil / 1000f), true))
+        // the 4.4x handles sit near the top: let them reach a little above the chart so their order is kept
+        val vTopKnob = vTop - dp(6)
+        add(Knob("fv_ceiling_mv", clampY(vy(ceil), vTopKnob, vBottom), f2(ceil / 1000f), true))
         add(
             Knob(
-                "fv_drop_max_mv", clampY(vy(Vendor.DT_FV_MV - drop), vTop, vBottom),
+                "fv_drop_max_mv", clampY(vy(Vendor.DT_FV_MV - drop), vTopKnob, vBottom),
                 f2((Vendor.DT_FV_MV - drop) / 1000f), drop >= 1f, hatched = true, narrow = drop < 1f,
             ),
         )
-        add(Knob("entry_vbat_margin_mv", clampY(vy(entry), vTop, vBottom), f2(entry / 1000f), true))
+        add(Knob("entry_vbat_margin_mv", clampY(vy(entry), vTopKnob, vBottom), f2(entry / 1000f), true))
         val hi = v("batt_temp_hi")
         val lo = v("batt_temp_lo")
         add(Knob("batt_temp_hi", clampY(ty(hi), tTop, tBottom), f1(hi / 10f), true))
