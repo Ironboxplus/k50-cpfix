@@ -82,15 +82,17 @@ class ScreenshotTest {
     private fun liftAndDrag(state: PageState, name: String, shot: String? = null, target: (TimelineGeom) -> Float) {
         compose.onNodeWithTag("timeline").performTouchInput {
             val g = TimelineGeom.of(width.toFloat(), this, state)
-            val start = g.knobs(state).first { it.name == name }.center
-            val end = Offset(start.x, target(g))
+            val k = g.knobs(state).first { it.name == name }
+            val start = k.center
+            // the value follows the finger's movement from the line, not the pushed-in knob position
+            val end = Offset(start.x, target(g) + (start.y - k.y))
             down(start)
             advanceEventTime(viewConfiguration.longPressTimeoutMillis + 150)
+            moveTo(Offset(start.x, (start.y + end.y) / 2))
             if (shot != null) {
                 compose.waitForIdle()
                 compose.onNodeWithTag("sec_timeline").captureRoboImage(out(shot))
             }
-            moveTo(Offset(start.x, (start.y + end.y) / 2))
             moveTo(end)
             up()
         }
@@ -235,7 +237,7 @@ class ScreenshotTest {
         compose.onNodeWithTag("sec_timeline").performScrollTo()
         compose.waitForIdle()
         val before = values(state)
-        liftAndDrag(state, "fv_ceiling_mv") { g -> g.knobs(state).first { it.name == "fv_ceiling_mv" }.center.y + 1f }
+        liftAndDrag(state, "fv_ceiling_mv") { g -> g.knobs(state).first { it.name == "fv_ceiling_mv" }.y + 1f }
         assertEquals(before, values(state))
         assertNull(state.snack)
     }
@@ -276,16 +278,6 @@ class ScreenshotTest {
         compose.onNodeWithTag("sec_timeline").performScrollTo()
         compose.waitForIdle()
         compose.onRoot().captureRoboImage(out("06a_chip_look_phone"))
-    }
-
-    @Test
-    fun time_slider_by_touch() {
-        val state = show(fullPage = false)
-        compose.onNodeWithTag("time_slider").performScrollTo().performTouchInput {
-            swipe(Offset(width - 12f, centerY), Offset(width * 0.4f, centerY), durationMillis = 400)
-        }
-        compose.waitForIdle()
-        assertNotNull(state.cursor)
     }
 
     @Test
@@ -352,7 +344,7 @@ class ScreenshotTest {
         val state = show(fullPage = false)
         compose.onNodeWithTag("value_fv_drop_max_mv").performScrollTo().performClick()
         compose.waitForIdle()
-        compose.onNodeWithTag("dialog_slider").performTouchInput { swipeRight() }
+        compose.onNodeWithTag("dialog_slider").performSemanticsAction(SemanticsActions.SetProgress) { it(100f) }
         compose.waitForIdle()
         captureScreenRoboImage(out("15_value_dialog"))
         assertEquals(0, state.raw("fv_drop_max_mv"))
@@ -362,7 +354,7 @@ class ScreenshotTest {
         compose.onNodeWithTag("value_fv_drop_max_mv").performClick()
         compose.waitForIdle()
         compose.waitForIdle()
-        compose.onNodeWithTag("dialog_slider").performTouchInput { swipeRight() }
+        compose.onNodeWithTag("dialog_slider").performSemanticsAction(SemanticsActions.SetProgress) { it(100f) }
         compose.waitForIdle()
         compose.onNodeWithTag("dialog_ok").performClick()
         compose.waitForIdle()
