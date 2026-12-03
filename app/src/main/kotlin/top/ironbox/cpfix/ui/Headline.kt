@@ -45,7 +45,10 @@ fun headline(s: Sample, ibatMa: Int?, pumps: Boolean, limit: Limit?, highSoc: In
         null -> null
     }
     val tone = if (limit == Limit.PD_RESET) Tone.CRITICAL else Tone.WARN
-    if (why != null) return Headline(withTail("快充已停：$why · $buck"), tone, limit)
+    if (why != null) {
+        val sep = if (why.endsWith("）")) "· " else " · "
+        return Headline(withTail("快充已停：$why$sep$buck"), tone, limit)
+    }
     if ((ibatMa ?: 0) < 0) return Headline(withTail("已连接充电器，电池仍在放电"), Tone.WARN)
     val soc = s.soc
     if (soc != null && soc >= highSoc) return Headline(withTail("电量已高于进泵线（$highSoc %）· $buck"), Tone.IDLE)
