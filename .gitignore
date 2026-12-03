@@ -13,3 +13,7 @@ local.properties
 *.keystore
 __pycache__/
 *.pyc
+# UI research downloads: third-party screenshots, kept local only
+/design/refs/
+/design/_dl/
+/design/_tools/

@@ -92,7 +92,10 @@ def convert(static, patches, samples):
             o[name] = {k: num(v) for k, v in KV_RE.findall(s.get(p, ""))}
         out_samples.append(o)
     params = {k[len(P):]: int(v) for k, v in static.items() if k.startswith(P) and re.fullmatch(r"\d+", v)}
-    pdos = [static[AD + f"pdo{n}"] for n in range(1, 8) if static.get(AD + f"pdo{n}", "") not in ("", "0", "0x0")]
+    def pdo_set(v):
+        return re.fullmatch(r"(0x)?[0-9a-fA-F]+", v) is not None and int(v, 16) != 0
+
+    pdos = [v for v in (static.get(AD + f"pdo{n}", "") for n in range(1, 8)) if pdo_set(v)]
     return {
         "version": static.get(C + "version", ""),
         "pdos": pdos,
