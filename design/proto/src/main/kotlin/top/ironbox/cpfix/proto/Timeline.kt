@@ -467,6 +467,31 @@ fun Timeline(state: ProtoState, modifier: Modifier = Modifier) {
                     drawText(label, topLeft = Offset(lx, ly))
                 }
 
+                // ---- replay cursor
+                state.cursor?.let { cur ->
+                    val x = g.x(cur)
+                    val i = state.indexAt(cur)
+                    drawLine(ink, Offset(x, g.barBottom + 2.dp.toPx()), Offset(x, g.tBottom), hair * 1.5f)
+                    val s = state.samples[i]
+                    val dots = listOf(
+                        g.cy((s.ibatMa ?: 0).toFloat()),
+                        g.vy((s.vbatMv ?: 0).toFloat()),
+                        g.ty((s.tempDc ?: 0).toFloat()),
+                    )
+                    for (y in dots) {
+                        drawCircle(cs.surfaceContainerLow, 4.5.dp.toPx(), Offset(x, y))
+                        drawCircle(id.battery, 3.dp.toPx(), Offset(x, y))
+                    }
+                    val label = "${cur.roundToInt()} s"
+                    val l = tm.measure(label, TextStyle(fontSize = 10.sp, fontWeight = FontWeight.Medium, color = cs.inverseOnSurface))
+                    val w = l.size.width + 10.dp.toPx()
+                    val h = l.size.height + 4.dp.toPx()
+                    val left = (x - w / 2).coerceIn(0f, size.width - w)
+                    val top = g.tBottom + 2.dp.toPx()
+                    drawRoundRect(cs.inverseSurface, Offset(left, top), Size(w, h), CornerRadius(h / 2))
+                    drawText(l, topLeft = Offset(left + 5.dp.toPx(), top + 2.dp.toPx()))
+                }
+
                 // ---- knobs
                 val knobText = TextStyle(fontSize = 10.sp, fontWeight = FontWeight.Medium, color = ink)
                 for (k in knobs) {
@@ -494,31 +519,6 @@ fun Timeline(state: ProtoState, modifier: Modifier = Modifier) {
                             hatchColor = if (k.k.hatched) ink2.copy(alpha = 0.45f * handleAlpha) else null,
                         )
                     }
-                }
-
-                // ---- replay cursor
-                state.cursor?.let { cur ->
-                    val x = g.x(cur)
-                    val i = state.indexAt(cur)
-                    drawLine(ink, Offset(x, g.stripTop), Offset(x, g.tBottom), hair * 1.5f)
-                    val s = state.samples[i]
-                    val dots = listOf(
-                        g.cy((s.ibatMa ?: 0).toFloat()),
-                        g.vy((s.vbatMv ?: 0).toFloat()),
-                        g.ty((s.tempDc ?: 0).toFloat()),
-                    )
-                    for (y in dots) {
-                        drawCircle(cs.surfaceContainerLow, 4.5.dp.toPx(), Offset(x, y))
-                        drawCircle(id.battery, 3.dp.toPx(), Offset(x, y))
-                    }
-                    val label = "${cur.roundToInt()} s"
-                    val l = tm.measure(label, TextStyle(fontSize = 10.sp, fontWeight = FontWeight.Medium, color = cs.inverseOnSurface))
-                    val w = l.size.width + 10.dp.toPx()
-                    val h = l.size.height + 4.dp.toPx()
-                    val left = (x - w / 2).coerceIn(0f, size.width - w)
-                    val top = g.tBottom + 2.dp.toPx()
-                    drawRoundRect(cs.inverseSurface, Offset(left, top), Size(w, h), CornerRadius(h / 2))
-                    drawText(l, topLeft = Offset(left + 5.dp.toPx(), top + 2.dp.toPx()))
                 }
             }
             ToggleTag(
