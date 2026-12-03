@@ -125,11 +125,12 @@ static int cpfix_pre_start_dispatch(struct kprobe *p, struct pt_regs *r)
 	unsigned long irq, base = r->regs[19];
 	struct cpfix_start_sample *s = &cp_start.sample;
 	int max_dt, max_apdo;
-	bool on = cpfix_on(p);
+	bool on = cpfix_on(p), owned;
 	if (!READ_ONCE(cpfix_armed))
 		return 0;
 	raw_spin_lock_irqsave(&cp_start_lock, irq);
-	if (!cp_start_owned(base))
+	owned = cp_start_owned(base);
+	if (!owned)
 		goto out;
 	cp_start.collecting = false;
 	cp_start.apply = cp_start.apply && on && READ_ONCE(cp_startup_guard);
@@ -181,6 +182,9 @@ static int cpfix_pre_start_dispatch(struct kprobe *p, struct pt_regs *r)
 	cp_start.published_available = true;
 out:
 	raw_spin_unlock_irqrestore(&cp_start_lock, irq);
+	/* the app's timeline: this cycle's completed reads (after a RECOVER above: state 4) */
+	if (owned)
+		cpfix_hist_pdm(base);
 	/* P12: a TUNE session that ended (or a RECOVER above) starts the next one free */
 	if (cp_start_int(base, 0x218) != CPFIX_PDM_TUNE)
 		cpfix_sl_forget();

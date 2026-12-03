@@ -613,10 +613,46 @@ static void test_phy9(void)
 	EQ(cpfix_phy9_valid(0x100), 0, "9 bits refused");
 }
 
+static void test_hist(void)
+{
+	unsigned int head = 0, count = 0, i;
+
+	/* PDM: the first cycle, every 900 ms, and every state or pump change */
+	EQ(cpfix_hist_keep_pdm(0, 100, 0, 3, 0, 3, 0), 1, "first PDM cycle stored");
+	EQ(cpfix_hist_keep_pdm(1, 1000, 500, 3, 3, 3, 3), 0, "500 ms later, same state: skipped");
+	EQ(cpfix_hist_keep_pdm(1, 1400, 500, 3, 3, 3, 3), 1, "900 ms later: stored");
+	EQ(cpfix_hist_keep_pdm(1, 600, 500, 4, 3, 3, 3), 1, "TUNE -> EXIT stored at once");
+	EQ(cpfix_hist_keep_pdm(1, 600, 500, 3, 3, 1, 3), 1, "a pump stopped: stored at once");
+	EQ(cpfix_hist_keep_pdm(1, 5, 0xfffffff0u, 3, 3, 3, 3), 0, "21 ms across the u32 wrap: skipped");
+	EQ(cpfix_hist_keep_pdm(1, 1000, 0xfffffff0u, 3, 3, 3, 3), 1, "1016 ms across the wrap: stored");
+	/* poll: only while the PDM is quiet */
+	EQ(cpfix_hist_keep_poll(0, 2000, 0), 1, "no PDM cycle yet: poll stored");
+	EQ(cpfix_hist_keep_poll(1, 2000, 1200), 0, "PDM ran 800 ms ago: poll skipped");
+	EQ(cpfix_hist_keep_poll(1, 4000, 2000), 1, "PDM quiet 2 s (after EXIT): poll stored");
+	/* s16 storage */
+	EQ(cpfix_hist_s16(8977), 8977, "VBUS mV fits");
+	EQ(cpfix_hist_s16(-1697), -1697, "negative current kept");
+	EQ(cpfix_hist_s16(22000000), 32767, "uA-scale value clamped, not wrapped");
+	EQ(cpfix_hist_s16(-40000), -32767, "never the NA marker");
+	/* ring of 3: oldest-first order after wrapping */
+	for (i = 0; i < 5; i++)
+		cpfix_hist_advance(&head, &count, 3);
+	EQ(head, 2, "five appends to a ring of 3: next slot 2");
+	EQ(count, 3, "count saturates at capacity");
+	EQ(cpfix_hist_index(head, count, 3, 0), 2, "oldest is the slot about to be overwritten");
+	EQ(cpfix_hist_index(head, count, 3, 2), 1, "newest is the slot before head");
+	head = 2;
+	count = 2;
+	EQ(cpfix_hist_index(head, count, 3, 0), 0, "not yet full: oldest at 0");
+	EQ(cpfix_hist_index(head, count, 3, 1), 1, "not yet full: newest at 1");
+	EQ(CPFIX_HIST_N * CPFIX_HIST_PDM_MS / 60000 >= 27, 1, "the ring holds about half an hour");
+}
+
 int main(void)
 {
 	test_param_table();
 	test_phy9();
+	test_hist();
 	test_clamp_boundaries();
 	test_high_soc();
 	test_hysteresis();

@@ -326,12 +326,14 @@ static int cpfix_pre_p10(struct kprobe *p, struct pt_regs *regs)
 
 static void cpfix_sreset_forget(void);
 static void cpfix_sl_forget(void);
+static void cpfix_hist_pdm(unsigned long base);
 #include "cpfix_startup_hooks.h"
 #include "cpfix_sreset_hooks.h"
 #include "cpfix_srclim_hooks.h"
 #include "cpfix_pdr.h"
 #include "cpfix_phy.h"
 #include "cpfix_rxfast.h"
+#include "cpfix_hist.h"
 
 static struct cpfix_point cpfix_points[] = {
 #define PP(pid, mod, sym, off, insn, fn)                                      \
@@ -436,6 +438,7 @@ static void cpfix_work_fn(struct work_struct *work)
 	}
 	cpfix_apply_cap();
 	cpfix_pdr_poll();
+	cpfix_hist_poll();
 	/* with no charger online nothing here needs a period: the cap vote stays, the
 	 * temperature is only used for charging votes and a stale one (> 10 s) already
 	 * counts as hot; the power_supply notifier restarts this on attach, and the
@@ -589,6 +592,7 @@ static int __init cpfix_init(void)
 	ret = sysfs_create_group(cpfix_kobj, &cpfix_group);
 	if (ret)
 		goto err_kobj;
+	cpfix_hist_start(cpfix_kobj);	/* optional: without memory there is no history node */
 
 	INIT_DEFERRABLE_WORK(&cpfix_work, cpfix_work_fn);
 	INIT_WORK(&cpfix_pdr_work, cpfix_pdr_work_fn);
@@ -642,6 +646,8 @@ static void __exit cpfix_exit(void)
 		vote(cpfix_fcc, CPFIX_USER_VOTER, false, 0);
 	cpfix_phy9_stop();
 
+	/* probes and the poll are stopped: nothing pushes any more */
+	cpfix_hist_stop(cpfix_kobj);
 	sysfs_remove_group(cpfix_kobj, &cpfix_group);
 	kobject_put(cpfix_kobj);
 	pr_info("unloaded, stock behaviour restored\n");

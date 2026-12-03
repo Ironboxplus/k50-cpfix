@@ -612,4 +612,49 @@ static inline int cpfix_phy9_from_us(int us)
 	return v < CPFIX_PHY9_STOCK ? CPFIX_PHY9_STOCK : v > CPFIX_PHY9_MAX ? CPFIX_PHY9_MAX : (int)v;
 }
 
+/*
+ * Charge history (cpfix_hist.h) for the app's timeline. Values the vendor PDM already
+ * read this cycle (no I2C of our own): at most one record per CPFIX_HIST_PDM_MS unless
+ * the PDM state or the pump enables changed. After EXIT the PDM stops cycling; the 2 s
+ * poll then adds a record (temperature, counters) while the PDM has been quiet for
+ * CPFIX_HIST_QUIET_MS. Times are ms since boot, compared with unsigned wrap-around.
+ */
+#define CPFIX_HIST_N 1800		/* 30 min at one record per second */
+#define CPFIX_HIST_PDM_MS 900
+#define CPFIX_HIST_QUIET_MS 1500
+
+static inline int cpfix_hist_keep_pdm(int have, unsigned int now_ms, unsigned int last_ms,
+				      int state, int last_state, int en, int last_en)
+{
+	return !have || state != last_state || en != last_en ||
+	       now_ms - last_ms >= CPFIX_HIST_PDM_MS;
+}
+
+static inline int cpfix_hist_keep_poll(int have_pdm, unsigned int now_ms, unsigned int last_pdm_ms)
+{
+	return !have_pdm || now_ms - last_pdm_ms >= CPFIX_HIST_QUIET_MS;
+}
+
+/* stored as s16; -32768 is "unknown" */
+#define CPFIX_HIST_NA (-32768)
+static inline int cpfix_hist_s16(int v)
+{
+	return v < -32767 ? -32767 : v > 32767 ? 32767 : v;
+}
+
+/* next write slot and the count after appending one record to a ring of n */
+static inline void cpfix_hist_advance(unsigned int *head, unsigned int *count, unsigned int n)
+{
+	*head = (*head + 1) % n;
+	if (*count < n)
+		(*count)++;
+}
+
+/* index of the i-th oldest record (0 = oldest) */
+static inline unsigned int cpfix_hist_index(unsigned int head, unsigned int count, unsigned int n,
+					    unsigned int i)
+{
+	return (head + n - count + i) % n;
+}
+
 #endif /* CPFIX_POLICY_H */
