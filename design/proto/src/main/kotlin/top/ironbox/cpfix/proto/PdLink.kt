@@ -85,6 +85,9 @@ class PdGeom(val width: Float, d: Density) {
     }
 }
 
+/** The source-limit switch sits in the free corner above the iso-power curve, with a leader to the request. */
+private const val SOURCE_CHIP_V = 10.7f
+
 class OperatingPoint(val idx: Int, val vbusMv: Int, val ibusMa: Int, val reqMv: Int, val reqMa: Int)
 
 /** Pump-side operating point (master VBUS, total IBUS) and the PPS request, at the latest TUNE sample <= [i]. */
@@ -179,7 +182,8 @@ private fun VxIPlane(state: ProtoState) {
                         a += 0.02f
                     }
                     drawPath(iso, ink2, style = Stroke(1.2.dp.toPx(), pathEffect = dashed(4.dp.toPx(), 3.dp.toPx())))
-                    textAt(tm, "${ratingW.roundToInt()} W", g.right, g.y(ratingW / PdGeom.I_MAX) - 3.dp.toPx(), small, 1f, 1f)
+                    val la = 2.75f
+                    textAt(tm, "${ratingW.roundToInt()} W", g.x(la) + 4.dp.toPx(), g.y(ratingW / la) - 2.dp.toPx(), small, 0f, 1f)
                 }
                 for (f in fixed) {
                     drawCircle(id.charger, 4.5.dp.toPx(), Offset(g.x(f.maxMa / 1000f), g.y(f.mv / 1000f)))
@@ -190,15 +194,17 @@ private fun VxIPlane(state: ProtoState) {
                     val alpha = if (pumps) 1f else 0.35f
                     val trail = (op.idx downTo state.tuneStart.coerceAtLeast(0))
                         .filter { state.pumpsOn[it] }
-                        .take(8)
+                        .take(24)
                     for ((k, j) in trail.withIndex()) {
                         val s = state.samples[j]
                         val c = Offset(g.x(((s.cpmIbusMa ?: 0) + (s.cpsIbusMa ?: 0)) / 1000f), g.y((s.cpmVbusMv ?: 0) / 1000f))
-                        drawCircle(id.charger.copy(alpha = alpha * (0.5f - k * 0.05f)), 2.5.dp.toPx(), c)
+                        drawCircle(id.charger.copy(alpha = alpha * (0.6f - k * 0.02f)), 2.5.dp.toPx(), c)
                     }
                     val act = Offset(g.x(op.ibusMa / 1000f), g.y(op.vbusMv / 1000f))
                     val req = Offset(g.x(op.reqMa / 1000f), g.y(op.reqMv / 1000f))
                     drawLine(ink2.copy(alpha = 0.6f * alpha), act, req, hair, pathEffect = dashed(3.dp.toPx(), 3.dp.toPx()))
+                    // leader to the switch that decides the request current
+                    drawLine(ink2, req, Offset(g.x(2.35f), g.y(SOURCE_CHIP_V)), hair, pathEffect = dashed(2.dp.toPx(), 2.dp.toPx()))
                     drawCircle(cs.surfaceContainerLow, 6.dp.toPx(), req)
                     drawCircle(id.charger.copy(alpha = alpha), 6.dp.toPx(), req, style = Stroke(2.dp.toPx()))
                     drawCircle(cs.surfaceContainerLow, 7.5.dp.toPx(), act)
@@ -226,14 +232,12 @@ private fun VxIPlane(state: ProtoState) {
 
             // switches placed next to what they change
             if (op != null) {
-                val reqX = g.x(op.reqMa / 1000f)
-                val reqY = g.y(op.reqMv / 1000f)
                 ToggleTag(
                     "跟随实际电流",
                     on = state.raw("source_limit") != 0,
                     enabled = enabled,
                     onToggle = { state.commit("source_limit", 1 - state.raw("source_limit")) },
-                    modifier = Modifier.placeAt(reqX + g.dp(10), reqY + g.dp(10)).testTag("tag_source_limit"),
+                    modifier = Modifier.placeAt(g.right, g.y(SOURCE_CHIP_V), ax = 1f, ay = 0.5f).testTag("tag_source_limit"),
                 )
                 val trailMinX = g.x(op.ibusMa / 1000f) - g.dp(14)
                 ToggleTag(

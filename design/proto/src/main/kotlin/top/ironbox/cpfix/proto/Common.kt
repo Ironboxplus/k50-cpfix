@@ -90,8 +90,9 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-fun f1(v: Float): String = String.format(Locale.ROOT, "%.1f", v)
-fun f2(v: Float): String = String.format(Locale.ROOT, "%.2f", v)
+/** Fixed decimals with a real minus sign. */
+fun f1(v: Float): String = String.format(Locale.ROOT, "%.1f", v).replace('-', '−')
+fun f2(v: Float): String = String.format(Locale.ROOT, "%.2f", v).replace('-', '−')
 
 // ---------------------------------------------------------------- drawing helpers
 
@@ -281,7 +282,7 @@ fun Modifier.placeAt(x: Float, y: Float, ax: Float = 0f, ay: Float = 0f): Modifi
 
 // ---------------------------------------------------------------- popover
 
-private class AnchorAbove(val anchor: IntOffset, val gap: Int) : PopupPositionProvider {
+private class AnchorAbove(val anchor: IntOffset, val gap: Int, val margin: Int) : PopupPositionProvider {
     override fun calculatePosition(
         anchorBounds: IntRect,
         windowSize: IntSize,
@@ -290,7 +291,7 @@ private class AnchorAbove(val anchor: IntOffset, val gap: Int) : PopupPositionPr
     ): IntOffset {
         val ax = anchorBounds.left + anchor.x
         val ay = anchorBounds.top + anchor.y
-        val x = (ax - popupContentSize.width / 2).coerceIn(0, max(0, windowSize.width - popupContentSize.width))
+        val x = (ax - popupContentSize.width / 2).coerceIn(margin, max(margin, windowSize.width - popupContentSize.width - margin))
         var y = ay - gap - popupContentSize.height
         if (y < 0) y = ay + gap
         return IntOffset(x, y)
@@ -308,8 +309,9 @@ fun ParamPopover(state: ProtoState, area: String) {
     val up = if (pop.name == "batt_temp_lo") min(stepUp(p, v), state.raw("batt_temp_hi") - Vendor.BAND_MIN_GAP) else stepUp(p, v)
     val down = stepDown(p, v)
     val gap = with(LocalDensity.current) { 14.dp.roundToPx() }
-    val provider = remember(pop, gap) {
-        AnchorAbove(IntOffset(pop.anchor.x.roundToInt(), pop.anchor.y.roundToInt()), gap)
+    val margin = with(LocalDensity.current) { 8.dp.roundToPx() }
+    val provider = remember(pop, gap, margin) {
+        AnchorAbove(IntOffset(pop.anchor.x.roundToInt(), pop.anchor.y.roundToInt()), gap, margin)
     }
     Popup(
         popupPositionProvider = provider,
@@ -321,6 +323,7 @@ fun ParamPopover(state: ProtoState, area: String) {
             color = cs.surfaceContainerHigh,
             shadowElevation = 6.dp,
             tonalElevation = 2.dp,
+            border = BorderStroke(1.dp, cs.outlineVariant),
             modifier = Modifier.testTag("popover"),
         ) {
             Column(

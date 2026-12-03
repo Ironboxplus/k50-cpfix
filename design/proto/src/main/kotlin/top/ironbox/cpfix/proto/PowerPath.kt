@@ -210,7 +210,7 @@ fun PowerPath(state: ProtoState, modifier: Modifier = Modifier) {
                     var d = off
                     val r = max(w * 0.3f, 1.6.dp.toPx())
                     while (d < len) {
-                        drawCircle(Color.White.copy(alpha = 0.9f), r, pm.getPosition(d))
+                        drawCircle(if (k == 2) cs.surface else Color.White.copy(alpha = 0.9f), r, pm.getPosition(d))
                         d += spacing
                     }
                 }
@@ -220,7 +220,8 @@ fun PowerPath(state: ProtoState, modifier: Modifier = Modifier) {
                 val names = arrayOf("主泵", "副泵", "5 V 直充")
                 for (k in 0..2) {
                     val on = widths[k] >= 1f
-                    val l = tm.measure(names[k], pillText.copy(color = if (on) Color.White else ink2))
+                    val onPill = if (k == 2) cs.surface else Color.White
+                    val l = tm.measure(names[k], pillText.copy(color = if (on) onPill else ink2))
                     val w = l.size.width + 14.dp.toPx()
                     val h = 20.dp.toPx()
                     val left = g.xMid - w / 2

@@ -51,24 +51,27 @@ import top.ironbox.cpfix.Params
 @Composable
 fun ProtoApp(state: ProtoState, fullPage: Boolean = false, autoHideMs: Long = 4000L) {
     val cs = MaterialTheme.colorScheme
-    Box(Modifier.fillMaxSize().background(cs.surface)) {
-        val column = if (fullPage) {
-            Modifier.fillMaxWidth()
-        } else {
-            Modifier.fillMaxWidth().fillMaxHeight().verticalScroll(rememberScrollState())
+    // Surface, not a plain background: it also sets the content colour (onSurface) for the text
+    Surface(Modifier.fillMaxSize(), color = cs.surface) {
+        Box(Modifier.fillMaxSize()) {
+            val column = if (fullPage) {
+                Modifier.fillMaxWidth()
+            } else {
+                Modifier.fillMaxWidth().fillMaxHeight().verticalScroll(rememberScrollState())
+            }
+            Column(column.testTag("page").background(cs.surface).statusBarsPadding()) {
+                TopBar(state)
+                PowerPath(state, Modifier.padding(horizontal = 12.dp).testTag("sec_path"))
+                Spacer(Modifier.height(6.dp))
+                Section(Modifier.testTag("sec_timeline")) { Timeline(state) }
+                Spacer(Modifier.height(12.dp))
+                Section(Modifier.testTag("sec_pd")) { PdLink(state) }
+                Spacer(Modifier.height(24.dp))
+                Spacer(Modifier.navigationBarsPadding())
+            }
+            UndoSnackbar(state, autoHideMs, Modifier.align(Alignment.BottomCenter))
+            if (state.sheet) PatchSheet(state)
         }
-        Column(column.testTag("page").background(cs.surface).statusBarsPadding()) {
-            TopBar(state)
-            PowerPath(state, Modifier.padding(horizontal = 12.dp).testTag("sec_path"))
-            Spacer(Modifier.height(6.dp))
-            Section(Modifier.testTag("sec_timeline")) { Timeline(state) }
-            Spacer(Modifier.height(12.dp))
-            Section(Modifier.testTag("sec_pd")) { PdLink(state) }
-            Spacer(Modifier.height(24.dp))
-            Spacer(Modifier.navigationBarsPadding())
-        }
-        UndoSnackbar(state, autoHideMs, Modifier.align(Alignment.BottomCenter))
-        if (state.sheet) PatchSheet(state)
     }
 }
 
