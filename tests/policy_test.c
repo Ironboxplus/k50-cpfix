@@ -37,6 +37,7 @@ static void test_param_table(void)
 		{ "sreset_limit", 3, 2, 10, 1 },
 		{ "pd_recovery", 1, 0, 1, 0 },		/* emergency off-switch only */
 		{ "source_limit", 1, 0, 1, 0 },		/* P12, off-switch */
+		{ "tcpc_rx_fast", 1, 0, 1, 0 },		/* R1-R4, off-switch */
 	};
 	unsigned int i, j, n = sizeof(params) / sizeof(params[0]);
 

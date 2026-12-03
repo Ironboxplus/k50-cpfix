@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
- * Fast TCPC receive path (tcpc_rx_fast, runtime, default 0). Included by cpfix.c.
+ * Fast TCPC receive path (tcpc_rx_fast, default 1 since 0.2.40). Included by cpfix.c.
  *
  * Why: the 20 W PPS source sometimes misses the phone's automatic GoodCRC; it then sends the
  * message again ~1 ms later and a third time ~1 ms after that. The MT6375 holds two received
@@ -64,7 +64,7 @@ static const struct { unsigned int off; u32 insn; const char *what; } cpfix_rx_l
 	{ 0x158, 0xf85a8260, "ldur x0, [x19, #-0x58]: dev" },
 };
 
-static int cp_tcpc_rx_fast;
+/* cp_tcpc_rx_fast: CPFIX_PARAMS (default 1, cpfix.conf); without a verified layout it does nothing */
 static bool cpfix_rx_ready;			/* layout verified */
 static atomic_t cpfix_rx_inside = ATOMIC_INIT(0);	/* threads executing redirected code */
 static struct task_struct *cpfix_rx_task;	/* the worker while it runs cpfix_rx_work */
@@ -204,33 +204,6 @@ static int cpfix_pre_r4_setmask(struct kprobe *p, struct pt_regs *regs)
 	return cpfix_rx_skip_call(regs);
 }
 
-static int cpfix_rx_param_set(const char *buf, const struct kernel_param *kp)
-{
-	int v, ret = kstrtoint(buf, 0, &v);
-
-	if (ret)
-		return ret;
-	if (v != 0 && v != 1)
-		return -EINVAL;
-	if (v && !READ_ONCE(cpfix_rx_ready))
-		return -ENODEV;
-	WRITE_ONCE(cp_tcpc_rx_fast, v);
-	pr_info("tcpc_rx_fast=%d\n", v);
-	return 0;
-}
-
-static int cpfix_rx_param_get(char *buf, const struct kernel_param *kp)
-{
-	return scnprintf(buf, PAGE_SIZE, "%d\n", READ_ONCE(cp_tcpc_rx_fast));
-}
-
-static const struct kernel_param_ops cpfix_rx_param_ops = {
-	.set = cpfix_rx_param_set,
-	.get = cpfix_rx_param_get,
-};
-module_param_cb(tcpc_rx_fast, &cpfix_rx_param_ops, NULL, 0644);
-MODULE_PARM_DESC(tcpc_rx_fast, "fast TCPC receive path (MediaTek 6.12 style), runtime only");
-
 static ssize_t tcpc_rx_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
 {
 	return scnprintf(buf, PAGE_SIZE,
@@ -253,6 +226,7 @@ static void cpfix_rx_start(const struct cpfix_point *r1)
 			pr_err("tcpc_rx: %s+%#x %s: expected %#010x, found %#010x; fast path off\n",
 			       r1->name, cpfix_rx_layout[i].off, cpfix_rx_layout[i].what,
 			       cpfix_rx_layout[i].insn, got);
+			WRITE_ONCE(cp_tcpc_rx_fast, 0);
 			return;
 		}
 	}

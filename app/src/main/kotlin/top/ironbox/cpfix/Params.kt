@@ -80,6 +80,9 @@ object Params {
         Param("source_limit", 1, 0, 1, false, "适配充电器实际输出",
             "原厂始终按 APDO 最大电流请求、充电器限流后仍不断抬高电压；开 = 请求电流只比本次实际给出过的最大电流高 300 mA（随实测上调），限流后改为请求充电器实际给出的电压/电流；不降功率，60 s 重新试探",
             isSwitch = true),
+        Param("tcpc_rx_fast", 1, 0, 1, false, "快速接收 PD 消息",
+            "原厂 TCPC 中断每轮都写两次屏蔽寄存器、收消息慢，充电头重发撞满接收缓冲就软复位；开 = 按联发科新版驱动的做法少做 I2C、先读消息",
+            isSwitch = true),
     )
 
     /** Shown on the settings page. */

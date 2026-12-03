@@ -30,7 +30,8 @@
 	X(hvchg_icl_ma, 2000, 500, 2000, 0)            \
 	X(sreset_limit, 3, 2, 10, 1)                   \
 	X(pd_recovery, 1, 0, 1, 0)                     \
-	X(source_limit, 1, 0, 1, 0)
+	X(source_limit, 1, 0, 1, 0)                    \
+	X(tcpc_rx_fast, 1, 0, 1, 0)
 
 #define CPFIX_TEMP_MAX_AGE_MS 10000	/* older battery temperature counts as hot */
 #define CPFIX_BAND_MIN_GAP 10		/* batt_temp_lo <= batt_temp_hi - 10 (0.1 degC) */

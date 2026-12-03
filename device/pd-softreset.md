@@ -538,7 +538,7 @@ TCPC 驱动自己用的那个，regmap 锁与驱动互斥。手机上没有 debu
 p=0.004），1.62 A 时软复位后硬复位、PD 死到拔出。说明此寄存器确实影响充电头能否收到 GoodCRC，且是加长更坏。
 已恢复 0x3C。约 40 个公开 MT6375 内核（5.10–6.12）都写 0x3C，没有改它的先例；不再试。
 
-## 14. 快速接收路径（0.2.39，`tcpc_rx_fast`，默认关，运行时）
+## 14. 快速接收路径（0.2.39 加入；0.2.40 起 `tcpc_rx_fast` 默认开、写入 cpfix.conf）
 
 ### 14.1 依据
 
@@ -570,3 +570,21 @@ p=0.004），1.62 A 时软复位后硬复位、PD 死到拔出。说明此寄存
 
 基线与开启各录一次 `tools/k50_tcpc_trace.sh`（ftrace 独立 instance）+ `tcpc_trace_analyze.py`：父中断 → 消息读出
 的时间、I2C 次数；同时比较 RX_OVERFLOW / 软复位次数（`pd_repeat_load.py`）。回退：`echo 0 > …/tcpc_rx_fast`。
+
+### 14.4 结果与上线（0.2.40）
+
+一次完整会话（12-04，0.2.39 + fast=1，0.2.37 电流跟随同时开启，25.6 min，SOC 30→63%，约 20 W）：
+
+| | 请求 | 重发（≥2 A） | 重发（<2 A） | RX_OVERFLOW | 软/硬复位 |
+|---|---|---|---|---|---|
+| 基线 pdlog_370566（0.2.37，fast=0） | 288 | 13/107 | 4/181 | 有 | 有，最终掉快充 |
+| 快速路径 | 524 | 1/88（p=0.002） | 0/436（p=0.007） | 1 | 0 |
+
+（单侧 Fisher。）works 1124、fast_rounds 1777/1787、省 I2C 5340 次、inside 0。tcpci_alert → get_message p50 0.87 → 0.56 ms。
+
+- 意外：第一份消息的 GoodCRC 丢失（重发）本身大降，不只是溢出被挡住。与 13 节 60 µs 变差合起来的解释（未证实）：
+  充电头等 GoodCRC 的窗口紧，厂商路径在 Accept/PS_RDY 到达时正对 TCPC 做 8–10 次 I2C，可能拖晚自动 GoodCRC。
+- 0.2.40：`tcpc_rx_fast` 进入 CPFIX_PARAMS（默认 1、0–1），开机按 cpfix.conf 加载，App 设置页有开关。布局比对不符时
+  加载照常成功、自动置 0（R1 仍检查 ready）。0.2.37 电流跟随保留：验证会话是两者同时开的。
+- 未动：父中断 → pd_evt 的 GM30 + MFD 段（约 1.4–2.2 ms），尾部 POWER_STATUS / MTST1 读。
+- 回退：`echo 0 > /sys/module/cpfix/parameters/tcpc_rx_fast`，或在 App 里关，写入 cpfix.conf 后开机也保持关。
