@@ -394,9 +394,9 @@ fun Timeline(state: PageState, modifier: Modifier = Modifier) {
                     val r = 8.dp.toPx()
                     val cx = (x0 + r).coerceAtMost(x1)
                     if (cx - lastIcon > 2 * r + 4.dp.toPx()) {
-                        drawCircle(cs.surfaceContainerLow, r + hair * 1.5f, Offset(cx, g.barTop + 2.dp.toPx()))
-                        drawCircle(c, r, Offset(cx, g.barTop + 2.dp.toPx()))
-                        iconAt(limitPainters.getValue(span.limit), cx, g.barTop + 2.dp.toPx(), 11.dp.toPx(), if (span.limit.critical) id.onCritical else id.onWarn)
+                        drawCircle(cs.surfaceContainerLow, r + hair * 1.5f, Offset(cx, g.barTop + 5.dp.toPx()))
+                        drawCircle(c, r, Offset(cx, g.barTop + 5.dp.toPx()))
+                        iconAt(limitPainters.getValue(span.limit), cx, g.barTop + 5.dp.toPx(), 11.dp.toPx(), if (span.limit.critical) id.onCritical else id.onWarn)
                         lastIcon = cx
                     }
                 }
