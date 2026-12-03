@@ -410,14 +410,16 @@ int main(void)
 	}
 	EQ(r.bad_up + r.bad_low + r.bad_track, 0, "event_c_1203: invariants");
 
-	/* 12-03 14:28 replug, same source, 40 mV steps: the hold of 0.2.36 is unchanged */
+	/* 12-03 14:28 replug, same source, 40 mV steps. Recorded with 0.2.36 P12 on: the R
+	 * rows are what was sent (the device held at 342244 on the vendor's 9210/4500 and
+	 * sent 9110/2466), so the hold times here are not the device's; only that the
+	 * saturated source is held and the invariants hold with tracking on. */
 	replay("tests/fixtures/traces/replug_1203.csv", 1, &r, 1);
 	printf("replug_1203: %d TUNE requests, %d holds at", r.tune_reqs, r.holds);
 	for (int i = 0; i < r.nhold; i++)
 		printf(" %d", r.hold_at_ms[i]);
 	printf(" s, %lu tracked\n", r.tracked);
 	LE(1, r.holds, "replug_1203: held");
-	EQ(r.nhold ? r.hold_at_ms[0] : 0, 342244, "replug_1203: first hold at 342244 as on the device");
 	EQ(r.bad_up + r.bad_low + r.bad_track, 0, "replug_1203: invariants");
 	return check_report();
 }
