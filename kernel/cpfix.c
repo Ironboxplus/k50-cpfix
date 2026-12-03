@@ -331,6 +331,7 @@ static void cpfix_sl_forget(void);
 #include "cpfix_srclim_hooks.h"
 #include "cpfix_pdr.h"
 #include "cpfix_phy.h"
+#include "cpfix_rxfast.h"
 
 static struct cpfix_point cpfix_points[] = {
 #define PP(pid, mod, sym, off, insn, fn)                                      \
@@ -339,6 +340,16 @@ static struct cpfix_point cpfix_points[] = {
 #include "patchpoints.def"
 #undef PP
 };
+
+/* the fast receive path needs R1's address for its layout check */
+static void cpfix_rx_attach(void)
+{
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(cpfix_points); i++)
+		if (!strcmp(cpfix_points[i].id, "R1"))
+			cpfix_rx_start(&cpfix_points[i]);
+}
 
 static void cpfix_unregister_all(void)
 {
@@ -525,6 +536,7 @@ static struct kobj_attribute cpfix_attr_softreset = __ATTR_RO(softreset);
 static struct kobj_attribute cpfix_attr_pd_recovery = __ATTR_RO(pd_recovery);
 static struct kobj_attribute cpfix_attr_source_limit = __ATTR_RO(source_limit);
 static struct kobj_attribute cpfix_attr_tcpc_phy9 = __ATTR_RO(tcpc_phy9);
+static struct kobj_attribute cpfix_attr_tcpc_rx = __ATTR_RO(tcpc_rx);
 
 static struct attribute *cpfix_attrs[] = {
 	&cpfix_attr_patches.attr,
@@ -540,6 +552,7 @@ static struct attribute *cpfix_attrs[] = {
 	&cpfix_attr_pd_recovery.attr,
 	&cpfix_attr_source_limit.attr,
 	&cpfix_attr_tcpc_phy9.attr,
+	&cpfix_attr_tcpc_rx.attr,
 	NULL,
 };
 
@@ -592,6 +605,7 @@ static int __init cpfix_init(void)
 
 	WRITE_ONCE(cpfix_armed, true);
 	cpfix_phy9_start();
+	cpfix_rx_attach();
 	pr_info("%s armed, %zu patch points, enable=%d\n", CPFIX_VERSION,
 		ARRAY_SIZE(cpfix_points), cp_enable);
 	return 0;
@@ -607,6 +621,8 @@ static void __exit cpfix_exit(void)
 {
 	WRITE_ONCE(cpfix_armed, false);
 	cpfix_unregister_all();
+	/* redirected worker / status read still running return through cpfix text */
+	cpfix_rx_stop();
 
 	mutex_lock(&cpfix_lock);
 	WRITE_ONCE(cpfix_ready, false);

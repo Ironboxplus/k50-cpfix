@@ -184,6 +184,9 @@ jobs:
       - name: Patch points against the vendor fixtures
         if: ${{ !cancelled() }}
         run: python tools/verify_patchpoints.py
+      - name: Fast receive path struct offsets against the vendor worker
+        if: ${{ !cancelled() }}
+        run: python tools/verify_rx_layout.py
       - name: Startup hook argument and branch contract
         if: ${{ !cancelled() }}
         run: python tools/verify_startup_contract.py

@@ -38,3 +38,8 @@ PP(S11, "pd_cp_manager", "pdm_main_sm", 0x1034, 0x71000c1f, cpfix_pre_start_pd_r
 PP(S12, "pd_cp_manager", "pdm_main_sm", 0x1284, 0x34000200, cpfix_pre_start_pd_result)
 PP(S13, "pd_cp_manager", "pdm_main_sm", 0x10d4, 0x9100e273, cpfix_pre_start_retry_delay)
 PP(S14, "pd_cp_manager", "pdm_psy_change", 0x1c4, 0x91030260, cpfix_pre_start_detached)
+PP(R1, "tcpc_mt6375", "mt6375_irq_work_handler", 0x0, 0xd503233f, cpfix_pre_r1_work)
+PP(R2, "tcpc_class", "tcpci_alert", 0x64, 0xd63f0280, cpfix_pre_r2_status)
+PP(R3, "tcpc_class", "tcpci_alert", 0x90, 0xd63f0280, cpfix_pre_r3_mask)
+PP(R4a, "tcpc_class", "tcpci_alert", 0xc4, 0xd63f0280, cpfix_pre_r4_setmask)
+PP(R4b, "tcpc_class", "tcpci_alert", 0x24c, 0xd63f0280, cpfix_pre_r4_setmask)

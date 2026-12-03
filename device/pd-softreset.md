@@ -533,3 +533,40 @@ TCPC 驱动自己用的那个，regmap 锁与驱动互斥。手机上没有 debu
 指标：≥2 A 时 AMS 的重发率（`Repeat msg`/RX_OVERFLOW，`pd_repeat_load.py`），基线 17%（10/60）；软复位次数。
 约 60 个 ≥2 A AMS 若重发 ≤2 次（对 10/60），Fisher 单侧 p≈0.015，可认为有效；重发率不变则否定 (a)+间隔假设
 或说明寄存器不是 (a)。回退：`echo 0 > /sys/module/cpfix/parameters/tcpc_phy9` 或 rmmod。
+
+**结果（12-04，否定）**：0x89 下 1–2 A 的重发率从 1.4% 升到约 19%（26 次中 5 次；对 <2 A 基线 4/181 单侧
+p=0.004），1.62 A 时软复位后硬复位、PD 死到拔出。说明此寄存器确实影响充电头能否收到 GoodCRC，且是加长更坏。
+已恢复 0x3C。约 40 个公开 MT6375 内核（5.10–6.12）都写 0x3C，没有改它的先例；不再试。
+
+## 14. 快速接收路径（0.2.39，`tcpc_rx_fast`，默认关，运行时）
+
+### 14.1 依据
+
+- 升级为软复位的那一步：充电头第一次没收到 GoodCRC，约 1 ms 后重发、再约 1 ms 发第三份；MT6375 能存两条，
+  厂商 5.10 工作线程在第一条到达后 2–3 ms 才读走，第三份撞满缓冲（RX_OVERFLOW）不被确认 → Soft_Reset。抓到的
+  软复位（370568、376947）前都有 RX_OVERFLOW。
+- MediaTek 自己在新版驱动（OnePlusOSS mt6993 kernel_device_modules-6.12 的 tcpc_mt6375.c / tcpci_alert.c）把
+  这条路径改成：threaded IRQ 里直接处理、`tcpci_alert(tcpc, false)` 不再每次 set_alert_mask(0)/(mask)、
+  ALERT 与 ALERT_MASK 一次 bulk_read、循环到没有待处理的 alert。
+
+### 14.2 实现（`kernel/cpfix_rxfast.h`）
+
+| 点 | 位置 | 作用 |
+|---|---|---|
+| R1 | mt6375_irq_work_handler+0x0 | 改跑 cpfix_rx_work：厂商同样的步骤和顺序；快速轮之后读 ALERT/MASK，有未屏蔽的待处理就再来一轮 |
+| R2 | tcpci_alert+0x64 `blr x20`（get_alert_status） | 在该线程里改调 cpfix_rx_get_status：0x10–0x13 一次读，屏蔽值暂存 |
+| R3 | tcpci_alert+0x90（get_alert_mask） | 直接给暂存值，不走 I2C |
+| R4a/b | tcpci_alert+0xc4 / +0x24c（set_alert_mask(0)/(mask)） | 待处理位只有 PD 消息位（RX、TX 完成、RX 溢出）时跳过；有其他位（CC、电源、硬复位、厂商位等）照厂商屏蔽 |
+
+- 去掉屏蔽切换后不会再有新的 PD_IRQB 边沿，所以快速轮后显式检查待处理位；之后照厂商读 0x1DF 锁存。
+- 一次工作最多 3 轮快速轮，之后回到厂商方式（例如 typec_role 未知时 tcpci_alert 提前返回、不清 RX，厂商会
+  留着屏蔽 0，这里同样）。
+- 结构偏移（ddata = work − 0x58：dev +0、rmap +8、tcpc +0x18、irq +0x90；tcpc alert_done +0x2d18、计数 +0x1798）
+  由加载时比对厂商指令字确认（cpfix_rx_layout，CI 用 tools/verify_rx_layout.py 对 fixture 查），不符则不能打开。
+- rmmod：先注销探针，再等仍在 cpfix 代码里的线程退出（计数），再卸载。
+- `/sys/kernel/cpfix/tcpc_rx`：fast ready works rounds fast_rounds loops skipped_io inside。
+
+### 14.3 试验
+
+基线与开启各录一次 `tools/k50_tcpc_trace.sh`（ftrace 独立 instance）+ `tcpc_trace_analyze.py`：父中断 → 消息读出
+的时间、I2C 次数；同时比较 RX_OVERFLOW / 软复位次数（`pd_repeat_load.py`）。回退：`echo 0 > …/tcpc_rx_fast`。

@@ -4,3 +4,6 @@
 0x636879b6	tcpm_inquire_pd_connected	tcpc_class	EXPORT_SYMBOL	
 0xdb25ed86	tcpm_inquire_pd_state_curr	tcpc_class	EXPORT_SYMBOL	
 0xd03d23f9	tcpm_dpm_pd_hard_reset	tcpc_class	EXPORT_SYMBOL	
+0xe377d3d1	tcpci_alert	tcpc_class	EXPORT_SYMBOL	
+0x6d6f407b	tcpci_lock_typec	tcpc_class	EXPORT_SYMBOL	
+0x401faf1c	tcpci_unlock_typec	tcpc_class	EXPORT_SYMBOL	
