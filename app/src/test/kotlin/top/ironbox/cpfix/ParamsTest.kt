@@ -22,7 +22,7 @@ class ParamsTest {
     @Test
     fun matchesKernelHeader() {
         val c = kernelParams()
-        assertEquals(19, c.size)
+        assertEquals(20, c.size)
         assertEquals(c, Params.all.map { CParam(it.name, it.default, it.min, it.max, it.zeroOk) })
     }
 
