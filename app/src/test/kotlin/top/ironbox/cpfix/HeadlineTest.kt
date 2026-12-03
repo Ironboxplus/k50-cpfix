@@ -15,7 +15,8 @@ class HeadlineTest {
     @Test
     fun pumpsRunning() {
         val h = headline(charging, 1800, pumps = true, limit = null, highSoc = 88)
-        assertEquals("双泵快充 · 1.8 A · 8.0 W", h.text)
+        assertEquals("双泵快充", h.text)
+        assertEquals("1.8 A · 8.0 W", h.detail)
         assertEquals(Tone.GOOD, h.tone)
     }
 
@@ -28,7 +29,8 @@ class HeadlineTest {
     @Test
     fun pumpsStoppedNearFullSaysWhy() {
         val h = headline(charging, 400, false, Limit.NEAR_FULL, 88)
-        assertTrue(h.text, h.text.startsWith("快充已停：电池接近满电（4.43 V）· 5 V 直充"))
+        assertEquals("快充已停：电池接近满电", h.text)
+        assertEquals("5 V 直充 · 0.4 A · 4.43 V", h.detail)
         assertTrue(headline(charging, 400, false, Limit.PD_RESET, 88).tone == Tone.CRITICAL)
     }
 
@@ -47,6 +49,8 @@ class HeadlineTest {
     fun words() {
         assertEquals("2 分 10 秒前", agoWords(130.0))
         assertEquals("10 分钟前", windowWords(600.0))
+        assertEquals("5 分钟前", windowWords(299.0))
+        assertEquals("90 秒前", windowWords(90.0))
         assertEquals("45 秒前", agoWords(45.0))
     }
 }

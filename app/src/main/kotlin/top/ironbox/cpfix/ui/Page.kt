@@ -203,7 +203,10 @@ fun StatusHeadline(state: PageState, modifier: Modifier = Modifier) {
             Icon(icon, contentDescription = null, tint = tintNow, modifier = Modifier.size(24.dp))
         }
         Spacer(Modifier.width(12.dp))
-        Text(h.text, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+        Column(Modifier.weight(1f)) {
+            Text(h.text, style = MaterialTheme.typography.titleMedium)
+            h.detail?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant) }
+        }
     }
 }
 

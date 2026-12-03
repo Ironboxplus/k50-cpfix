@@ -4,6 +4,7 @@ import top.ironbox.cpfix.*
 
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -100,7 +101,6 @@ fun TimeSlider(state: PageState, modifier: Modifier = Modifier) {
 fun LookBanner(state: PageState, modifier: Modifier = Modifier) {
     val cs = MaterialTheme.colorScheme
     val ev = state.lookEvent
-    val what = ev?.let { " · ${state.clockText(it.t)} ${it.text}" } ?: ""
     Surface(
         modifier.fillMaxWidth().padding(horizontal = 12.dp).testTag("look_banner"),
         shape = RoundedCornerShape(16.dp),
@@ -109,12 +109,16 @@ fun LookBanner(state: PageState, modifier: Modifier = Modifier) {
         Row(Modifier.padding(start = 14.dp, end = 4.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Filled.History, contentDescription = null, tint = cs.onTertiaryContainer, modifier = Modifier.size(20.dp))
             Spacer(Modifier.width(8.dp))
-            Text(
-                "正在看 ${agoWords(state.agoS)}$what",
-                style = MaterialTheme.typography.bodyMedium,
-                color = cs.onTertiaryContainer,
-                modifier = Modifier.weight(1f).padding(vertical = 8.dp),
-            )
+            Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
+                Text("正在看 ${agoWords(state.agoS)}", style = MaterialTheme.typography.bodyMedium, color = cs.onTertiaryContainer)
+                if (ev != null) {
+                    Text(
+                        "${state.clockText(ev.t)} ${ev.text}",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = cs.onTertiaryContainer,
+                    )
+                }
+            }
             TextButton(onClick = { state.goLive() }, modifier = Modifier.testTag("go_live")) { Text("回到实时") }
         }
     }

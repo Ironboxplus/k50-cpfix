@@ -510,7 +510,9 @@ fun Timeline(state: PageState, modifier: Modifier = Modifier) {
                 state.cursor?.let { cur ->
                     val x = g.x(cur)
                     val i = state.indexAt(cur)
-                    drawLine(ink, Offset(x, g.barBottom + 2.dp.toPx()), Offset(x, g.tBottom), hair * 1.5f)
+                    for ((top, bottom) in listOf(g.stripTop to g.barBottom + 10.dp.toPx(), g.cTop to g.cBottom, g.vTop to g.vBottom, g.tTop to g.tBottom)) {
+                        drawLine(ink, Offset(x, top), Offset(x, bottom), hair * 1.5f)
+                    }
                     val s = state.samples[i]
                     val v = state.view[i]
                     val dots = listOfNotNull(
