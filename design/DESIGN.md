@@ -106,6 +106,9 @@ vbat 到 4439 mV 后厂商 taper 结束退泵（TUNE→EXIT），之后 5 V buck
   `ProtoApp(state, fullPage = true)` 去掉滚动、按内容高度出整页图。
 - 数据：回放 `design/data/session_20261204.json`，"现在" = 最后一个样本。时间轴上横拖或点一下 = 回放那一刻，功率路径和
   V×I 图跟着变；点功率路径左上角的时间标签回到现在。时间轴前 60 s 占 60 % 宽度（泵运行和退泵都在这段）。
+- 画法：时间轴压缩段里，一列（6 dp）落了 3 个以上样本就画最小–最大浅带加中位线，不再画逐点折线；三条图的量程都包住录音
+  数据（电流含放电，0 A 以下用灰色），不截断。泵没在跑时，V×I 图上的请求点、实际点和 `+0.40 V` 余量手柄是上次泵运行的旧值，
+  画成虚线（不画轨迹；手柄仍可拖，作用于下次进泵），当前工作点标在 5 V 固定 PDO 上（`5 V 直充 · 总线电压`）。
 - 从内核规则移植（`kernel/cpfix_policy.h` → `Model.kt`），拖动时实时重算：
   - 温控迟滞：`cpfix_thermal_initial` / `cpfix_thermal_next` / `cpfix_band_lo`，整段录音重算后给温度图背景着色。
   - FV：`min(fv_ceiling_mv, 4440 − min(100, fv_drop_max_mv))`（P6 上限、P8 循环降压；100 是本机 diff_fv_val）。
