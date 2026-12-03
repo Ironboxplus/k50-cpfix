@@ -59,8 +59,10 @@ class ScreenshotTest {
             val g = TimelineGeom(width.toFloat(), this)
             val start = g.knobs(state).first { it.k.name == name }.rect.center
             val end = Offset(start.x, target(g))
+            // past the touch slop first, so short moves (10 mV is ~3 dp) still start a drag
+            val away = if (end.y >= start.y) start.y + g.dp(24) else start.y - g.dp(24)
             down(start)
-            moveTo(Offset(start.x, (start.y + end.y) / 2))
+            moveTo(Offset(start.x, away))
             moveTo(end)
             up()
         }
