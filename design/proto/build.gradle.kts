@@ -30,7 +30,7 @@ android {
     }
 
     sourceSets["main"].apply {
-        // parameter table and parsers shared with the real app (pure Kotlin, no root access)
+        // the real app's ui and model sources (see syncShared)
         kotlin.srcDir(layout.buildDirectory.dir("generated/shared").get().asFile)
         assets.srcDir("../data")
     }
@@ -41,8 +41,14 @@ android {
 }
 
 val syncShared = tasks.register<Sync>("syncShared") {
+    // the app's page (ui/), its model and rules, and the test-side loader of the recorded session; only the
+    // root shell access (Root, Repository, MainActivity) stays out
     from("../../app/src/main/kotlin/top/ironbox/cpfix") {
-        include("Params.kt", "Parse.kt", "Paths.kt")
+        include("*.kt", "ui/**")
+        exclude("MainActivity.kt", "Root.kt", "Repository.kt")
+    }
+    from("../../app/src/test/kotlin/top/ironbox/cpfix") {
+        include("SessionJson.kt")
     }
     into(layout.buildDirectory.dir("generated/shared/top/ironbox/cpfix"))
 }

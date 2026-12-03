@@ -1,4 +1,6 @@
-package top.ironbox.cpfix.proto
+package top.ironbox.cpfix.ui
+
+import top.ironbox.cpfix.*
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -38,6 +40,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -49,7 +52,7 @@ import top.ironbox.cpfix.Params
  * charger ⇄ phone. [fullPage]: no scrolling, the column wraps its content (screenshots).
  */
 @Composable
-fun ProtoApp(state: ProtoState, fullPage: Boolean = false, autoHideMs: Long = 4000L) {
+fun CpfixPage(state: PageState, fullPage: Boolean = false, autoHideMs: Long = 4000L) {
     val cs = MaterialTheme.colorScheme
     // Surface, not a plain background: it also sets the content colour (onSurface) for the text
     Surface(Modifier.fillMaxSize(), color = cs.surface) {
@@ -76,7 +79,7 @@ fun ProtoApp(state: ProtoState, fullPage: Boolean = false, autoHideMs: Long = 40
 }
 
 @Composable
-private fun TopBar(state: ProtoState) {
+private fun TopBar(state: PageState) {
     val id = LocalIdentity.current
     val cs = MaterialTheme.colorScheme
     val total = state.session.patches.size
@@ -94,14 +97,20 @@ private fun TopBar(state: ProtoState) {
             modifier = Modifier.testTag("patch_pill"),
         ) {
             Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                val loaded = state.session.moduleLoaded
+                val good = loaded && ok == total
                 Icon(
-                    if (ok == total) Icons.Filled.CheckCircle else Icons.Filled.Error,
+                    if (good) Icons.Filled.CheckCircle else Icons.Filled.Error,
                     contentDescription = null,
-                    tint = if (ok == total) id.good else id.critical,
+                    tint = if (good) id.good else id.critical,
                     modifier = Modifier.size(16.dp),
                 )
                 Spacer(Modifier.width(4.dp))
-                Text("$ok/$total", style = MaterialTheme.typography.labelLarge)
+                Text(
+                    if (loaded) "$ok/$total" else "未加载",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (loaded) Color.Unspecified else id.critical,
+                )
             }
         }
         Spacer(Modifier.width(12.dp))
@@ -128,7 +137,7 @@ private class Holder(var change: Change? = null)
 
 /** "<label> → <value> · 撤销" after every committed change; [autoHideMs] 0 keeps it (screenshots). */
 @Composable
-private fun UndoSnackbar(state: ProtoState, autoHideMs: Long, modifier: Modifier) {
+private fun UndoSnackbar(state: PageState, autoHideMs: Long, modifier: Modifier) {
     val cs = MaterialTheme.colorScheme
     val c = state.snack
     val last = remember { Holder() }
@@ -156,7 +165,8 @@ private fun UndoSnackbar(state: ProtoState, autoHideMs: Long, modifier: Modifier
                 ) { Text("撤销") }
             },
         ) {
-            Text("${shortLabel(shown.name)} → ${p.format(shown.new)}")
+            val note = if (state.pendingLoad(shown.name)) " · 下次加载生效" else ""
+            Text("${shortLabel(shown.name)} → ${p.format(shown.new)}$note")
         }
     }
 }

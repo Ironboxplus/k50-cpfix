@@ -6,9 +6,8 @@ on:
     branches: [ui-redesign]
     paths:
       - "design/**"
-      - "app/src/main/kotlin/top/ironbox/cpfix/Params.kt"
-      - "app/src/main/kotlin/top/ironbox/cpfix/Parse.kt"
-      - "app/src/main/kotlin/top/ironbox/cpfix/Paths.kt"
+      - "app/src/main/kotlin/**"
+      - "app/src/test/kotlin/top/ironbox/cpfix/SessionJson.kt"
       - ".github/workflows/design.yml"
   workflow_dispatch:
 

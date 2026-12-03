@@ -1,4 +1,6 @@
-package top.ironbox.cpfix.proto
+package top.ironbox.cpfix.ui
+
+import top.ironbox.cpfix.*
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
@@ -16,6 +18,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
@@ -192,7 +195,7 @@ fun rememberLimitPainters(): Map<Limit, VectorPainter> =
 
 /** Spring towards the value in force; follows the finger without animation while anything is dragged. */
 @Composable
-fun ProtoState.animated(name: String): Float {
+fun PageState.animated(name: String): Float {
     val target = effShown(name).toFloat()
     val anim = remember(name) { Animatable(target) }
     val dragging = drag != null
@@ -299,7 +302,7 @@ private class AnchorAbove(val anchor: IntOffset, val gap: Int, val margin: Int) 
 
 /** − value + for the handle that was tapped; every step is committed (and can be undone). */
 @Composable
-fun ParamPopover(state: ProtoState, area: String) {
+fun ParamPopover(state: PageState, area: String) {
     val pop = state.popover ?: return
     if (pop.area != area) return
     val cs = MaterialTheme.colorScheme
@@ -330,6 +333,7 @@ fun ParamPopover(state: ProtoState, area: String) {
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(shortLabel(pop.name), style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+                if (state.pendingLoad(pop.name)) PendingMark()
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = { state.commit(pop.name, down) }, enabled = down != v) {
                         Icon(Icons.Filled.Remove, contentDescription = "减")
@@ -359,6 +363,8 @@ fun ToggleTag(
     enabled: Boolean,
     onToggle: () -> Unit,
     modifier: Modifier = Modifier,
+    /** Saved in cpfix.conf only (module not loaded): takes effect at the next load. */
+    pendingLoad: Boolean = false,
 ) {
     val cs = MaterialTheme.colorScheme
     val bg by animateColorAsState(if (on) cs.secondaryContainer else cs.surfaceContainerLowest, label = "tag")
@@ -388,7 +394,21 @@ fun ToggleTag(
                 )
             }
         }
+        if (pendingLoad) PendingMark(Modifier.align(Alignment.BottomCenter).offset(y = 11.dp))
     }
+}
+
+/** The small mark of a parameter that only reached cpfix.conf. */
+@Composable
+fun PendingMark(modifier: Modifier = Modifier) {
+    Text(
+        "下次加载生效",
+        fontSize = 9.sp,
+        maxLines = 1,
+        softWrap = false,
+        color = MaterialTheme.colorScheme.tertiary,
+        modifier = modifier.testTag("pending_mark"),
+    )
 }
 
 /** A small count on its own (e.g. on a link line next to the switch it belongs to), never over a label. */
@@ -404,4 +424,19 @@ fun CountBadge(text: String, modifier: Modifier = Modifier) {
     ) {
         Text(text, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = cs.onTertiary, maxLines = 1)
     }
+}
+
+// ---------------------------------------------------------------- time labels
+
+/** Axis label of a grid line [ago] seconds before now. */
+fun tickText(ago: Int): String = when {
+    ago == 0 -> "现在"
+    ago >= 120 && ago % 60 == 0 -> "−${ago / 60} 分"
+    else -> "−$ago s"
+}
+
+/** Replay time: how long before the newest sample. */
+fun agoText(sec: Double): String {
+    val s = sec.roundToInt().coerceAtLeast(0)
+    return if (s < 60) "−$s s" else "−${s / 60}:${(s % 60).toString().padStart(2, '0')}"
 }

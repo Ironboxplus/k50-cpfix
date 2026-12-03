@@ -1,4 +1,4 @@
-package top.ironbox.cpfix.proto
+package top.ironbox.cpfix.ui
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
@@ -54,7 +54,7 @@ private val DarkIdentity = Identity(
 val LocalIdentity = staticCompositionLocalOf { LightIdentity }
 
 @Composable
-fun ProtoTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
+fun CpfixTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
     val ctx = LocalContext.current
     val scheme = if (dark) dynamicDarkColorScheme(ctx) else dynamicLightColorScheme(ctx)
     CompositionLocalProvider(LocalIdentity provides if (dark) DarkIdentity else LightIdentity) {

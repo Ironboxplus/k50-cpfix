@@ -1,4 +1,6 @@
-package top.ironbox.cpfix.proto
+package top.ironbox.cpfix.ui
+
+import top.ironbox.cpfix.*
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
@@ -54,10 +56,11 @@ data class Ranges(
     val tMax: Float = 460f,
 ) {
     companion object {
-        fun of(s: ProtoState): Ranges {
-            val i = s.samples.mapNotNull { it.ibatMa }
-            val v = s.samples.mapNotNull { it.vbatMv }
-            val t = s.samples.mapNotNull { it.tempDc }
+        fun of(s: PageState): Ranges {
+            val vis = s.samples.subList(s.firstVisible, s.samples.size)
+            val i = vis.mapNotNull { it.ibatMa }
+            val v = vis.mapNotNull { it.vbatMv }
+            val t = vis.mapNotNull { it.tempDc }
             return Ranges(
                 cMin = min(-500f, floor(((i.minOrNull() ?: 0) - 50) / 500f) * 500f),
                 cMax = max(4000f, ceil(((i.maxOrNull() ?: 0) + 50) / 500f) * 500f),
@@ -71,7 +74,14 @@ data class Ranges(
 }
 
 /** Geometry of the timeline canvas in px; shared with the screenshot tests that drag its handles. */
-class TimelineGeom(val width: Float, d: Density, val range: Ranges = Ranges()) {
+class TimelineGeom(
+    val width: Float,
+    d: Density,
+    val range: Ranges = Ranges(),
+    /** Time at the left and right edge of the axis (s). */
+    val t0: Double = 0.0,
+    val t1: Double = 300.0,
+) {
     private val density = d.density
     fun dp(v: Number): Float = v.toFloat() * density
 
@@ -93,15 +103,22 @@ class TimelineGeom(val width: Float, d: Density, val range: Ranges = Ranges()) {
     val knobW = dp(48)
     val knobH = dp(20)
 
-    /** Piecewise time axis: the first minute (where the pumps run and stop) gets 60 % of the width. */
+    /** Linear time axis over the window [t0, t1]. */
     fun x(time: Double): Float {
-        val f = if (time <= SPLIT) time / SPLIT * 0.6 else 0.6 + (time - SPLIT) / (END - SPLIT) * 0.4
+        val f = (time - t0) / (t1 - t0)
         return left + (right - left) * f.coerceIn(0.0, 1.0).toFloat()
     }
 
     fun timeAt(px: Float): Double {
         val f = ((px - left) / (right - left)).toDouble().coerceIn(0.0, 1.0)
-        return if (f <= 0.6) f / 0.6 * SPLIT else SPLIT + (f - 0.6) / 0.4 * (END - SPLIT)
+        return t0 + f * (t1 - t0)
+    }
+
+    /** Grid lines: whole steps back from the right edge ("now"), as seconds ago. */
+    fun ticks(): List<Int> {
+        val span = t1 - t0
+        val step = TICK_STEPS.first { span / it <= 6.0 || it == TICK_STEPS.last() }
+        return generateSequence(0) { it + step }.takeWhile { it <= span }.toList()
     }
 
     fun cy(ma: Float) = cTop + (range.cMax - ma.coerceIn(range.cMin, range.cMax)) / (range.cMax - range.cMin) * (cBottom - cTop)
@@ -135,7 +152,7 @@ class TimelineGeom(val width: Float, d: Density, val range: Ranges = Ranges()) {
 
     private fun amps(ma: Float): String = f1(ma / 1000f) + if (ma > range.cMax) "↑" else ""
 
-    fun knobSpecs(s: ProtoState, v: (String) -> Float): List<Knob> = buildList {
+    fun knobSpecs(s: PageState, v: (String) -> Float): List<Knob> = buildList {
         val cap = v("fcc_cap_ma")
         if (cap < 1f) {
             add(Knob("fcc_cap_ma", cTop + knobH / 2, "+", lineVisible = false, plus = true, icon = Limit.MANUAL))
@@ -179,19 +196,19 @@ class TimelineGeom(val width: Float, d: Density, val range: Ranges = Ranges()) {
         return placed
     }
 
-    fun knobs(s: ProtoState, v: (String) -> Float = { s.effShown(it).toFloat() }): List<Placed> = place(knobSpecs(s, v))
+    fun knobs(s: PageState, v: (String) -> Float = { s.effShown(it).toFloat() }): List<Placed> = place(knobSpecs(s, v))
 
     /** Start of the last taper run (the step the vendor tries to cut), and the FCC it would cut from. */
-    fun taperStart(s: ProtoState): Double? = s.taperExit(s.fvTarget())?.let { it - (Vendor.TAPER_DONE_COUNT - 1) }
+    fun taperStart(s: PageState): Double? = s.taperExit(s.fvTarget())?.let { it - (Vendor.TAPER_DONE_COUNT - 1) }
 
-    fun taperFcc(s: ProtoState, at: Double): Float = (s.samples[s.indexAt(at)].fccEffMa ?: 2600).toFloat()
+    fun taperFcc(s: PageState, at: Double): Float = (s.view[s.indexAt(at)].fccEffMa ?: 2600).toFloat()
 
-    fun taperKnob(s: ProtoState, reduce: Float): Offset? {
+    fun taperKnob(s: PageState, reduce: Float): Offset? {
         val at = taperStart(s) ?: return null
         return Offset(maxOf(x(at), left + dp(10)), cy(taperFcc(s, at) - reduce))
     }
 
-    fun hit(s: ProtoState, p: Offset): String? {
+    fun hit(s: PageState, p: Offset): String? {
         if (!s.enabled) return null
         val ks = knobs(s)
         ks.firstOrNull { it.rect.inflate(dp(5)).contains(p) }?.let { return it.k.name }
@@ -203,7 +220,7 @@ class TimelineGeom(val width: Float, d: Density, val range: Ranges = Ranges()) {
         return null
     }
 
-    fun valueFor(s: ProtoState, name: String, y: Float): Int = when (name) {
+    fun valueFor(s: PageState, name: String, y: Float): Int = when (name) {
         "fcc_cap_ma" -> if (y < cTop + dp(6)) 0 else snapStep(cVal(y), 100).coerceAtLeast(500)
         "thermal_override_ma" -> if (y < cTop + dp(6)) 12400 else snapStep(cVal(y), 100)
         "fv_ceiling_mv" -> snapStep(vVal(y), 10)
@@ -219,14 +236,11 @@ class TimelineGeom(val width: Float, d: Density, val range: Ranges = Ranges()) {
     }
 
     companion object {
-        const val SPLIT = 60.0
-        const val END = 300.0
+        val TICK_STEPS = listOf(10, 20, 30, 60, 120, 300)
         /** Column width of the data traces: denser columns become a min/max band with a median line. */
         const val COLUMN_DP = 6f
 
-        fun of(width: Float, d: Density, s: ProtoState) = TimelineGeom(width, d, Ranges.of(s))
-        val TICKS = listOf(0.0, 20.0, 40.0, 60.0, 120.0, 180.0, 240.0, 300.0)
-        val LABELS = setOf(0.0, 20.0, 40.0, 60.0, 180.0, 300.0)
+        fun of(width: Float, d: Density, s: PageState) = TimelineGeom(width, d, Ranges.of(s), s.winStart, s.tEnd)
         val PARAMS = listOf(
             "fcc_cap_ma", "thermal_override_ma", "taper_reduce_ma", "fv_ceiling_mv", "fv_drop_max_mv",
             "entry_vbat_margin_mv", "batt_temp_hi", "batt_temp_lo",
@@ -235,7 +249,7 @@ class TimelineGeom(val width: Float, d: Density, val range: Ranges = Ranges()) {
 }
 
 @Composable
-fun Timeline(state: ProtoState, modifier: Modifier = Modifier) {
+fun Timeline(state: PageState, modifier: Modifier = Modifier) {
     val id = LocalIdentity.current
     val cs = MaterialTheme.colorScheme
     val tm = rememberTextMeasurer()
@@ -256,6 +270,7 @@ fun Timeline(state: ProtoState, modifier: Modifier = Modifier) {
         label = "pred",
     )
     val enabled = state.enabled
+    val events = remember(state.samples) { counterEvents(state.samples) }
 
     BoxWithConstraints(modifier.fillMaxWidth()) {
         val g = remember(constraints.maxWidth, density) { TimelineGeom.of(constraints.maxWidth.toFloat(), density, state) }
@@ -296,6 +311,7 @@ fun Timeline(state: ProtoState, modifier: Modifier = Modifier) {
                 val ink2 = cs.onSurfaceVariant
                 val small = TextStyle(fontSize = 10.sp, color = ink2)
                 val n = state.n
+                val v0 = state.firstVisible
                 val ts = state.t
                 val pumps = state.pumpsOn
                 val buckFill = cs.surfaceVariant
@@ -305,15 +321,14 @@ fun Timeline(state: ProtoState, modifier: Modifier = Modifier) {
                 val predBuck = if (changed && rec != null && predX < rec) predX.toDouble() to rec else null
 
                 // ---- grids: time (shared), then each chart's value axis
-                for (tt in TimelineGeom.TICKS) {
-                    val x = g.x(tt)
+                for (ago in g.ticks()) {
+                    val x = g.x(g.t1 - ago)
                     for ((top, bottom) in listOf(g.cTop to g.cBottom, g.vTop to g.vBottom, g.tTop to g.tBottom)) {
                         drawLine(grid, Offset(x, top), Offset(x, bottom), hair / 2)
                     }
-                    val nearCursor = state.cursor?.let { abs(g.x(it) - x) < 18.dp.toPx() } == true
-                    if (tt in TimelineGeom.LABELS && !nearCursor) {
-                        val last = tt == TimelineGeom.END
-                        textAt(tm, if (last) "300 s" else tt.toInt().toString(), x, g.tBottom + 4.dp.toPx(), small, if (last) 0.8f else 0.5f, 0f)
+                    val nearCursor = state.cursor?.let { abs(g.x(it) - x) < 24.dp.toPx() } == true
+                    if (!nearCursor) {
+                        textAt(tm, tickText(ago), x, g.tBottom + 4.dp.toPx(), small, if (ago == 0) 1f else 0.5f, 0f)
                     }
                 }
                 var a = ceil(g.range.cMin / 1000f).toInt() * 1000
@@ -340,7 +355,7 @@ fun Timeline(state: ProtoState, modifier: Modifier = Modifier) {
                 val strip = Rect(g.left, g.stripTop, g.right, g.stripBottom)
                 val stripText = TextStyle(fontSize = 10.sp, fontWeight = FontWeight.Medium)
                 clipPath(Path().apply { addRoundRect(RoundRect(strip, CornerRadius(4.dp.toPx()))) }) {
-                    var i0 = 0
+                    var i0 = v0
                     while (i0 < n) {
                         var i1 = i0
                         while (i1 + 1 < n && pumps[i1 + 1] == pumps[i0]) i1++
@@ -354,7 +369,7 @@ fun Timeline(state: ProtoState, modifier: Modifier = Modifier) {
                         drawRect(buckFill, r.topLeft, r.size)
                         hatch(r, id.pump.copy(alpha = 0.55f), 5.dp.toPx(), hair * 1.2f)
                     }
-                    var j0 = 0
+                    var j0 = v0
                     while (j0 < n) {
                         var j1 = j0
                         while (j1 + 1 < n && pumps[j1 + 1] == pumps[j0]) j1++
@@ -386,6 +401,22 @@ fun Timeline(state: ProtoState, modifier: Modifier = Modifier) {
                     }
                 }
 
+                // ---- events from the cumulative counters: one mark per event, below the limit bar
+                val markY = g.barBottom + 6.dp.toPx()
+                for (ev in events) {
+                    if (ev.index < v0) continue
+                    val x = g.x(ts[ev.index])
+                    val r = 3.dp.toPx()
+                    val c = Offset(x, markY)
+                    when (ev.kind) {
+                        EventKind.SOFT_RESET_TOLERATED -> drawCircle(ink2, r, c, style = Stroke(hair * 1.3f))
+                        EventKind.SOFT_RESET_EXIT -> drawCircle(id.critical, r, c)
+                        EventKind.HARD_RESET -> drawRect(id.critical, Offset(x - r, markY - r), Size(2 * r, 2 * r))
+                        EventKind.SOURCE_HOLD -> drawCircle(id.warn, r, c)
+                        EventKind.SOURCE_PROBE -> drawCircle(id.warn, r, c, style = Stroke(hair * 1.3f))
+                    }
+                }
+
                 // ---- zones under the data: pump-exit zone of the cap, drop band, thermal state, band
                 val cap = anim.getValue("fcc_cap_ma")
                 if (cap >= 1f && cap < Vendor.PUMP_MIN_FCC_MA || state.isDragging("fcc_cap_ma")) {
@@ -395,7 +426,7 @@ fun Timeline(state: ProtoState, modifier: Modifier = Modifier) {
                 if (drop > 1f) {
                     hatch(Rect(g.left, g.vy(Vendor.DT_FV_MV.toFloat()), g.right, g.vy(Vendor.DT_FV_MV - drop)), ink2.copy(alpha = 0.5f), 5.dp.toPx(), hair)
                 }
-                var i0 = 0
+                var i0 = v0
                 while (i0 < n) {
                     var i1 = i0
                     while (i1 + 1 < n && relax[i1 + 1] == relax[i0]) i1++
@@ -429,15 +460,20 @@ fun Timeline(state: ProtoState, modifier: Modifier = Modifier) {
                 // Where more than two samples share a column (the compressed part of the axis) the trace is a
                 // min/max band with the median through it, so phone-load noise does not turn into a comb.
                 val colW = TimelineGeom.COLUMN_DP.dp.toPx()
-                val xs = FloatArray(n) { g.x(ts[it]) }
+                val m = n - v0
+                val xs = FloatArray(m) { g.x(ts[v0 + it]) }
+                fun ys(value: (Sample) -> Int?, map: (Float) -> Float) =
+                    FloatArray(m) { k -> value(state.samples[v0 + k])?.let { map(it.toFloat()) } ?: Float.NaN }
                 val y0 = g.cy(0f)
-                val curT = trace(xs, FloatArray(n) { g.cyRaw((state.samples[it].ibatMa ?: 0).toFloat()) }, colW)
+                val curT = trace(xs, ys({ it.ibatMa }, g::cyRaw), colW)
                 val curLine = Path().apply { through(curT.points) }
                 val curArea = Path().apply {
-                    moveTo(curT.points.first().x, y0)
-                    for (p in curT.points) lineTo(p.x, p.y)
-                    lineTo(curT.points.last().x, y0)
-                    close()
+                    if (curT.points.isNotEmpty()) {
+                        moveTo(curT.points.first().x, y0)
+                        for (p in curT.points) lineTo(p.x, p.y)
+                        lineTo(curT.points.last().x, y0)
+                        close()
+                    }
                 }
                 clipRect(g.left, g.cTop, g.right, y0) {
                     drawPath(curArea, id.battery.copy(alpha = 0.22f))
@@ -450,25 +486,32 @@ fun Timeline(state: ProtoState, modifier: Modifier = Modifier) {
                     drawPath(curLine, ink2, style = Stroke(1.5.dp.toPx()))
                 }
                 val fcc = Path()
-                for (i in 0 until n) {
-                    val y = g.cy((state.samples[i].fccEffMa ?: 0).toFloat())
-                    if (i == 0) {
-                        fcc.moveTo(g.x(ts[i]), y)
+                var fccLast: Float? = null
+                var fccFirst: Float? = null
+                for (i in v0 until n) {
+                    val f = state.samples[i].fccEffMa?.toFloat() ?: continue
+                    val last = fccLast
+                    if (last == null) {
+                        fcc.moveTo(g.x(ts[i]), g.cy(f))
+                        fccFirst = f
                     } else {
-                        fcc.lineTo(g.x(ts[i]), g.cy((state.samples[i - 1].fccEffMa ?: 0).toFloat()))
-                        fcc.lineTo(g.x(ts[i]), y)
+                        fcc.lineTo(g.x(ts[i]), g.cy(last))
+                        fcc.lineTo(g.x(ts[i]), g.cy(f))
                     }
+                    fccLast = f
                 }
-                fcc.lineTo(g.right, g.cy((state.samples[n - 1].fccEffMa ?: 0).toFloat()))
-                drawPath(fcc, ink2.copy(alpha = 0.8f), style = Stroke(hair, pathEffect = dashed(1.5.dp.toPx(), 2.dp.toPx())))
-                textAt(tm, "目标", g.left + 3.dp.toPx(), g.cy((state.samples[0].fccEffMa ?: 0).toFloat()) - 2.dp.toPx(), small, 0f, 1f)
+                if (fccLast != null) {
+                    fcc.lineTo(g.right, g.cy(fccLast))
+                    drawPath(fcc, ink2.copy(alpha = 0.8f), style = Stroke(hair, pathEffect = dashed(1.5.dp.toPx(), 2.dp.toPx())))
+                    textAt(tm, "目标", g.left + 3.dp.toPx(), g.cy(fccFirst ?: fccLast) - 2.dp.toPx(), small, 0f, 1f)
+                }
                 clipRect(g.left, g.vTop, g.right, g.vBottom) {
-                    val vt = trace(xs, FloatArray(n) { g.vyRaw((state.samples[it].vbatMv ?: 0).toFloat()) }, colW)
+                    val vt = trace(xs, ys({ it.vbatMv }, g::vyRaw), colW)
                     drawPath(vt.band, id.battery.copy(alpha = 0.3f))
                     drawPath(Path().apply { through(vt.points) }, id.battery, style = Stroke(1.5.dp.toPx()))
                 }
                 clipRect(g.left, g.tTop, g.right, g.tBottom) {
-                    val tt = trace(xs, FloatArray(n) { g.tyRaw((state.samples[it].tempDc ?: 0).toFloat()) }, colW)
+                    val tt = trace(xs, ys({ it.tempDc }, g::tyRaw), colW)
                     drawPath(tt.band, id.battery.copy(alpha = 0.3f))
                     drawPath(Path().apply { through(tt.points) }, id.battery, style = Stroke(1.5.dp.toPx()))
                 }
@@ -502,16 +545,17 @@ fun Timeline(state: ProtoState, modifier: Modifier = Modifier) {
                     val i = state.indexAt(cur)
                     drawLine(ink, Offset(x, g.barBottom + 2.dp.toPx()), Offset(x, g.tBottom), hair * 1.5f)
                     val s = state.samples[i]
-                    val dots = listOf(
-                        g.cy((s.ibatMa ?: 0).toFloat()),
-                        g.vy((s.vbatMv ?: 0).toFloat()),
-                        g.ty((s.tempDc ?: 0).toFloat()),
+                    val v = state.view[i]
+                    val dots = listOfNotNull(
+                        s.ibatMa?.let { g.cy(it.toFloat()) },
+                        v.vbatMv?.let { g.vy(it.toFloat()) },
+                        s.tempDc?.let { g.ty(it.toFloat()) },
                     )
                     for (y in dots) {
                         drawCircle(cs.surfaceContainerLow, 4.5.dp.toPx(), Offset(x, y))
                         drawCircle(id.battery, 3.dp.toPx(), Offset(x, y))
                     }
-                    val label = "${cur.roundToInt()} s"
+                    val label = agoText(state.tEnd - cur)
                     val l = tm.measure(label, TextStyle(fontSize = 10.sp, fontWeight = FontWeight.Medium, color = cs.inverseOnSurface))
                     val w = l.size.width + 10.dp.toPx()
                     val h = l.size.height + 4.dp.toPx()
@@ -554,6 +598,7 @@ fun Timeline(state: ProtoState, modifier: Modifier = Modifier) {
                 "放宽温控",
                 on = state.raw("thermal_override") != 0,
                 enabled = enabled,
+                pendingLoad = state.pendingLoad("thermal_override"),
                 onToggle = { state.commit("thermal_override", if (state.raw("thermal_override") != 0) 0 else 1) },
                 modifier = Modifier.placeAt(g.left, g.chipTop).testTag("tag_thermal_override"),
             )
@@ -569,7 +614,11 @@ private class Trace(val points: List<Offset>, val band: Path)
  * Samples (x, y in px) grouped by columns of [colW] px. A column holding more than two samples becomes
  * one median point plus a band from its min to its max; sparser columns keep every sample.
  */
-private fun trace(xs: FloatArray, ys: FloatArray, colW: Float): Trace {
+private fun trace(allXs: FloatArray, allYs: FloatArray, colW: Float): Trace {
+    // unknown readings (NaN) are skipped: the line goes on between the neighbouring known ones
+    val keep = allYs.indices.filter { !allYs[it].isNaN() }
+    val xs = FloatArray(keep.size) { allXs[keep[it]] }
+    val ys = FloatArray(keep.size) { allYs[keep[it]] }
     val points = ArrayList<Offset>(xs.size)
     val band = Path()
     val top = ArrayList<Offset>()

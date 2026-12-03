@@ -105,7 +105,8 @@ vbat 到 4439 mV 后厂商 taper 结束退泵（TUNE→EXIT），之后 5 V buck
   `src/test/.../ScreenshotTest.kt`，拖动都走 `performTouchInput`，坐标取自界面自己的几何（`TimelineGeom`）；
   `ProtoApp(state, fullPage = true)` 去掉滚动、按内容高度出整页图。
 - 数据：回放 `design/data/session_20261204.json`，"现在" = 最后一个样本。时间轴上横拖或点一下 = 回放那一刻，功率路径和
-  V×I 图跟着变；点功率路径左上角的时间标签回到现在。时间轴前 60 s 占 60 % 宽度（泵运行和退泵都在这段）。
+  V×I 图跟着变；点功率路径左上角的时间标签回到现在。时间轴线性，窗口 = 最近 10 分钟（数据不足则取全部，最短 2 分钟），
+  刻度和回放标签都按"距现在多久"（录音是 5 分钟，所以整段铺满）。
 - 画法：时间轴压缩段里，一列（6 dp）落了 3 个以上样本就画最小–最大浅带加中位线，不再画逐点折线；三条图的量程都包住录音
   数据（电流含放电，0 A 以下用灰色），不截断。泵没在跑时，V×I 图上的请求点、实际点和 `+0.40 V` 余量手柄是上次泵运行的旧值，
   画成虚线（不画轨迹；手柄仍可拖，作用于下次进泵），当前工作点标在 5 V 固定 PDO 上（`5 V 直充 · 总线电压`）。
@@ -118,3 +119,14 @@ vbat 到 4439 mV 后厂商 taper 结束退泵（TUNE→EXIT），之后 5 V buck
   - 总开关关：按本机（≥1200 次循环）原厂值画：降压 100、进泵余量 250、进泵电量 70、taper 1500、不放宽温控、软复位额度 0。
 - 不模拟：改参数后的电流和请求轨迹（跟随实际电流、快速升压、请求余量、快速接收、掉线恢复只改状态）；进泵条件只画线不重演；
   5 V 直充的输入电流没有读数，充电器节点此时显示总线电压；补丁抽屉里没有日志（录音不含 cpfix.log）。
+
+## 3. 落地（app/ 里的真实界面）
+
+- 界面在 `app/src/main/kotlin/top/ironbox/cpfix/ui/`，内核规则移植在 `Rules.kt`，数据模型在 `Session.kt`
+  （静态信息 + 样本列表），内核历史节点解析在 `History.kt`，现场轮询在 `Repository.kt`。界面只吃 `Session`，不碰 JSON/sysfs。
+- `design/proto` 把 app 的这些源文件（除 Root/Repository/MainActivity）用 `syncShared` 同步进来编译，再用
+  `SessionJson`（`app/src/test/.../SessionJson.kt`）把录音读成同一个 `Session`，所以截图跑的就是 app 的界面代码。
+- 数据：`/sys/kernel/cpfix/history`（0.2.41，过去）+ 前台每秒一次的批量读（现在），同一时钟（elapsedRealtime）。
+  历史里 `ibat` 的符号/量纲未在机上核实，集中在 `historyIbatMa()` 一处；历史行没有 charge_control_limit，
+  所以过去的"温控"限制段只能来自现场样本。
+- 模块没加载：顶栏药丸变红"未加载"，改动只写 cpfix.conf，被改的开关下方、弹出层和撤销条标"下次加载生效"。

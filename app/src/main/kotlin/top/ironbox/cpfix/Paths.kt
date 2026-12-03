@@ -32,4 +32,27 @@ object Paths {
         add("$CPFIX/thermal_active")
         add("$CPFIX/batt_temp")
     }
+
+    const val HISTORY = "$CPFIX/history"
+    const val VERSION = "$CPFIX/version"
+    const val PATCHES = "$CPFIX/patches"
+    const val FV_EFFECTIVE = "$CPFIX/fv_effective"
+    const val CLAMP = "$CPFIX/clamp"
+    const val USB_ONLINE = "/sys/class/power_supply/usb/online"
+
+    /** One-line key=value status nodes, by [Status] key. */
+    val status: Map<String, String> = mapOf(
+        Status.STARTUP to "$CPFIX/startup",
+        Status.SOURCE_LIMIT to "$CPFIX/source_limit",
+        Status.SOFTRESET to "$CPFIX/softreset",
+        Status.PD_RECOVERY to "$CPFIX/pd_recovery",
+        Status.TCPC_RX to "$CPFIX/tcpc_rx",
+    )
+
+    /** Everything read once a second while the page is in the foreground (one shell command). */
+    val poll: List<String> =
+        live.filterNot { it.startsWith("$ADAPTER/") } + status.values + listOf(FV_EFFECTIVE, CLAMP, USB_ONLINE)
+
+    /** The charger's PDOs, read when the page opens and every 10 s after. */
+    val pdos: List<String> = (1..PDO_COUNT).map { pdo(it) }
 }

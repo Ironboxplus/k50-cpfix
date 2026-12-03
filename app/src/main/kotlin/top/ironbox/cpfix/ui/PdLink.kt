@@ -1,4 +1,6 @@
-package top.ironbox.cpfix.proto
+package top.ironbox.cpfix.ui
+
+import top.ironbox.cpfix.*
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -65,7 +67,7 @@ class PdGeom(val width: Float, d: Density) {
         return Offset(cx - dp(13), y) to Offset(cx + dp(13), y)
     }
 
-    fun hit(s: ProtoState, p: Offset): String? {
+    fun hit(s: PageState, p: Offset): String? {
         if (!s.enabled) return null
         val op = s.operatingPoint(s.shownIndex) ?: return null
         val (a, b) = boundTick(op, s.eff("clamp_headroom_mv").toFloat())
@@ -74,7 +76,7 @@ class PdGeom(val width: Float, d: Density) {
         return null
     }
 
-    fun headroomFor(s: ProtoState, py: Float): Int {
+    fun headroomFor(s: PageState, py: Float): Int {
         val op = s.operatingPoint(s.shownIndex) ?: return s.raw("clamp_headroom_mv")
         return snapStep(vAt(py) * 1000f - op.vbusMv - op.ibusMa * Vendor.R_STOCK_MOHM / 1000f, 20)
     }
@@ -92,8 +94,8 @@ private const val SOURCE_CHIP_V = 10.7f
 class OperatingPoint(val idx: Int, val vbusMv: Int, val ibusMa: Int, val reqMv: Int, val reqMa: Int)
 
 /** Pump-side operating point (master VBUS, total IBUS) and the PPS request, at the latest TUNE sample <= [i]. */
-fun ProtoState.operatingPoint(i: Int): OperatingPoint? = tuneIndexAtOrBefore(i)?.let { j ->
-    val s = samples[j]
+fun PageState.operatingPoint(i: Int): OperatingPoint? = tuneIndexAtOrBefore(i)?.let { j ->
+    val s = view[j]
     OperatingPoint(j, s.cpmVbusMv ?: 0, (s.cpmIbusMa ?: 0) + (s.cpsIbusMa ?: 0), s.reqVbusMv ?: 0, s.reqIbusMa ?: 0)
 }
 
@@ -101,7 +103,7 @@ fun boundMv(op: OperatingPoint, headroom: Float): Float =
     op.vbusMv + op.ibusMa * Vendor.R_STOCK_MOHM / 1000f + headroom
 
 @Composable
-fun PdLink(state: ProtoState, modifier: Modifier = Modifier) {
+fun PdLink(state: PageState, modifier: Modifier = Modifier) {
     Column(modifier.fillMaxWidth()) {
         VxIPlane(state)
         HealthRow(state)
@@ -109,7 +111,7 @@ fun PdLink(state: ProtoState, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun VxIPlane(state: ProtoState) {
+private fun VxIPlane(state: PageState) {
     val id = LocalIdentity.current
     val cs = MaterialTheme.colorScheme
     val tm = rememberTextMeasurer()
@@ -202,7 +204,7 @@ private fun VxIPlane(state: ProtoState) {
                             .filter { state.pumpsOn[it] }
                             .take(24)
                         for ((k, j) in trail.withIndex()) {
-                            val s = state.samples[j]
+                            val s = state.view[j]
                             val c = Offset(g.x(((s.cpmIbusMa ?: 0) + (s.cpsIbusMa ?: 0)) / 1000f), g.y((s.cpmVbusMv ?: 0) / 1000f))
                             drawCircle(id.charger.copy(alpha = 0.6f - k * 0.02f), 2.5.dp.toPx(), c)
                         }
@@ -246,7 +248,7 @@ private fun VxIPlane(state: ProtoState) {
                         drawCircle(cs.surfaceContainerLow, 9.dp.toPx(), c)
                         drawCircle(buck, 9.dp.toPx(), c, style = Stroke(2.dp.toPx()))
                         drawCircle(buck, 5.dp.toPx(), c)
-                        val bus = state.samples[i].cpmVbusMv ?: 0
+                        val bus = state.view[i].cpmVbusMv ?: 0
                         val l = tm.measure("5 V 直充 · " + f1(bus / 1000f) + " V", TextStyle(fontSize = 10.sp, fontWeight = FontWeight.Medium, color = cs.surface))
                         val w = l.size.width + 10.dp.toPx()
                         val h = l.size.height + 4.dp.toPx()
@@ -265,6 +267,7 @@ private fun VxIPlane(state: ProtoState) {
                     "跟随实际电流",
                     on = state.raw("source_limit") != 0,
                     enabled = enabled,
+                    pendingLoad = state.pendingLoad("source_limit"),
                     onToggle = { state.commit("source_limit", 1 - state.raw("source_limit")) },
                     modifier = Modifier.placeAt(g.right, g.y(SOURCE_CHIP_V), ax = 1f, ay = 0.5f).testTag("tag_source_limit"),
                 )
@@ -273,6 +276,7 @@ private fun VxIPlane(state: ProtoState) {
                     "快速升压",
                     on = state.raw("fast_ramp") != 0,
                     enabled = enabled,
+                    pendingLoad = state.pendingLoad("fast_ramp"),
                     onToggle = { state.commit("fast_ramp", 1 - state.raw("fast_ramp")) },
                     modifier = Modifier.placeAt(trailMinX, g.y(op.vbusMv / 1000f) + g.dp(12), ax = 1f).testTag("tag_fast_ramp"),
                 )
@@ -281,6 +285,7 @@ private fun VxIPlane(state: ProtoState) {
                 "任意 PPS 开 FFC",
                 on = state.raw("ffc_any_pps") != 0,
                 enabled = enabled,
+                pendingLoad = state.pendingLoad("ffc_any_pps"),
                 onToggle = { state.commit("ffc_any_pps", 1 - state.raw("ffc_any_pps")) },
                 modifier = Modifier.placeAt(g.x(3.0f) - g.dp(4), g.y(4.15f), ax = 1f, ay = 0.5f).testTag("tag_ffc_any_pps"),
             )
@@ -291,10 +296,10 @@ private fun VxIPlane(state: ProtoState) {
 
 /** Charger ── soft-reset budget ── fast receive ── drop-out recovery ── phone, on one line. */
 @Composable
-private fun HealthRow(state: ProtoState) {
+private fun HealthRow(state: PageState) {
     val id = LocalIdentity.current
     val cs = MaterialTheme.colorScheme
-    val s = state.samples[state.shownIndex]
+    val s = state.view[state.shownIndex]
     val hardResets = s.status["pdRecovery"]?.get("hard_resets")?.toIntOrNull() ?: 0
     val enabled = state.enabled
     val lineColor = cs.outlineVariant
@@ -318,6 +323,7 @@ private fun HealthRow(state: ProtoState) {
             "快速接收",
             on = state.raw("tcpc_rx_fast") != 0,
             enabled = enabled,
+            pendingLoad = state.pendingLoad("tcpc_rx_fast"),
             onToggle = { state.commit("tcpc_rx_fast", 1 - state.raw("tcpc_rx_fast")) },
             modifier = Modifier.testTag("tag_tcpc_rx_fast"),
         )
@@ -326,6 +332,7 @@ private fun HealthRow(state: ProtoState) {
             "掉线恢复",
             on = state.raw("pd_recovery") != 0,
             enabled = enabled,
+            pendingLoad = state.pendingLoad("pd_recovery"),
             onToggle = { state.commit("pd_recovery", 1 - state.raw("pd_recovery")) },
             modifier = Modifier.testTag("tag_pd_recovery"),
         )
@@ -345,13 +352,13 @@ private fun HealthRow(state: ProtoState) {
 
 /** sreset_limit as a row of dots (used ones filled); drag the end handle to change it, to the start = stock. */
 @Composable
-private fun SoftResetDots(state: ProtoState) {
+private fun SoftResetDots(state: PageState) {
     val cs = MaterialTheme.colorScheme
     val tm = rememberTextMeasurer()
     val density = LocalDensity.current
     val limit = state.raw("sreset_limit")
     val shownLimit = state.eff("sreset_limit")
-    val used = state.samples[state.shownIndex].status["softreset"]?.get("in_window")?.toIntOrNull() ?: 0
+    val used = state.view[state.shownIndex].status["softreset"]?.get("in_window")?.toIntOrNull() ?: 0
     val spacing = with(density) { 9.dp.toPx() }
     val x0 = with(density) { 6.dp.toPx() }
     fun handleX(n: Int): Float = if (n == 0) x0 else x0 + (n - 1) * spacing + with(density) { 9.dp.toPx() }

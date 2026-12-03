@@ -1,4 +1,6 @@
-package top.ironbox.cpfix.proto
+package top.ironbox.cpfix.ui
+
+import top.ironbox.cpfix.*
 
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
@@ -115,7 +117,7 @@ class PathGeom(val width: Float, d: Density) {
 
     fun limitX(phoneSide: Boolean): Float = if (phoneSide) xB + dp(10) else xA - dp(10)
 
-    fun hit(s: ProtoState, p: Offset): String? {
+    fun hit(s: PageState, p: Offset): String? {
         if (!s.enabled) return null
         if ((tickKnob(s.highSoc().toFloat()) - p).getDistance() < dp(18)) return "entry_high_soc"
         return null
@@ -123,7 +125,7 @@ class PathGeom(val width: Float, d: Density) {
 }
 
 @Composable
-fun PowerPath(state: ProtoState, modifier: Modifier = Modifier) {
+fun PowerPath(state: PageState, modifier: Modifier = Modifier) {
     val id = LocalIdentity.current
     val cs = MaterialTheme.colorScheme
     val tm = rememberTextMeasurer()
@@ -134,7 +136,7 @@ fun PowerPath(state: ProtoState, modifier: Modifier = Modifier) {
     val battIdle = rememberVectorPainter(Icons.Filled.BatteryStd)
 
     val i = state.shownIndex
-    val s = state.samples[i]
+    val s = state.view[i]
     val pumps = state.pumpsOn[i]
     val mI = s.cpmIbusMa ?: 0
     val sI = s.cpsIbusMa ?: 0
@@ -312,7 +314,7 @@ fun PowerPath(state: ProtoState, modifier: Modifier = Modifier) {
                     Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Filled.History, contentDescription = "回到现在", tint = cs.inverseOnSurface, modifier = Modifier.size(14.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("${cur.roundToInt()} s", style = MaterialTheme.typography.labelMedium, color = cs.inverseOnSurface)
+                        Text(agoText(state.tEnd - cur), style = MaterialTheme.typography.labelMedium, color = cs.inverseOnSurface)
                     }
                 }
             }

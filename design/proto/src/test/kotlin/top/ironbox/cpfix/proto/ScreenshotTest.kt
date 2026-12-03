@@ -21,6 +21,10 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import top.ironbox.cpfix.ui.CpfixPage
+import top.ironbox.cpfix.ui.CpfixTheme
+import top.ironbox.cpfix.ui.PageState
+import top.ironbox.cpfix.ui.TimelineGeom
 
 /** The real phone's size in dp. */
 const val PHONE = "w411dp-h914dp-xhdpi"
@@ -45,16 +49,16 @@ class ScreenshotTest {
 
     private fun out(name: String) = "build/outputs/roborazzi/$name.png"
 
-    private fun show(dark: Boolean = false, fullPage: Boolean = true): ProtoState {
-        val state = ProtoState(session)
-        compose.setContent { ProtoTheme(dark = dark) { ProtoApp(state, fullPage = fullPage, autoHideMs = 0L) } }
+    private fun show(dark: Boolean = false, fullPage: Boolean = true): PageState {
+        val state = PageState(session)
+        compose.setContent { CpfixTheme(dark = dark) { CpfixPage(state, fullPage = fullPage, autoHideMs = 0L) } }
         compose.waitForIdle()
         return state
     }
 
     private fun page(name: String) = compose.onNodeWithTag("page").captureRoboImage(out(name))
 
-    private fun dragTimelineKnob(state: ProtoState, name: String, target: (TimelineGeom) -> Float) {
+    private fun dragTimelineKnob(state: PageState, name: String, target: (TimelineGeom) -> Float) {
         compose.onNodeWithTag("timeline").performTouchInput {
             val g = TimelineGeom.of(width.toFloat(), this, state)
             val start = g.knobs(state).first { it.k.name == name }.rect.center
@@ -69,10 +73,10 @@ class ScreenshotTest {
         compose.waitForIdle()
     }
 
-    private fun scrubTo(time: Double) {
+    private fun scrubTo(state: PageState, time: Double) {
         compose.onNodeWithTag("timeline").performTouchInput {
             // x and the chart rows do not depend on the value ranges
-            val g = TimelineGeom(width.toFloat(), this)
+            val g = TimelineGeom(width.toFloat(), this, t0 = state.winStart, t1 = state.tEnd)
             val y = g.vBottom - g.dp(8)
             val x = g.x(time)
             down(Offset(x - g.dp(36), y))
@@ -129,11 +133,11 @@ class ScreenshotTest {
     @Config(qualifiers = TALL)
     fun scrub_t20_vs_t120() {
         val state = show()
-        scrubTo(20.0)
+        scrubTo(state, 20.0)
         assertNotNull(state.cursor)
         page("06_scrub_t20")
         compose.onNodeWithTag("sec_path").captureRoboImage(out("06a_path_t20"))
-        scrubTo(120.0)
+        scrubTo(state, 120.0)
         page("07_scrub_t120")
         compose.onNodeWithTag("sec_path").captureRoboImage(out("07a_path_t120"))
     }
@@ -141,8 +145,8 @@ class ScreenshotTest {
     @Test
     @Config(qualifiers = TALL)
     fun scrub_t20_dark() {
-        show(dark = true)
-        scrubTo(20.0)
+        val state = show(dark = true)
+        scrubTo(state, 20.0)
         page("06d_scrub_t20_dark")
     }
 
