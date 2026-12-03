@@ -190,7 +190,7 @@ class TimelineGeom(
             .map { it to (it.center - p).getDistance() }
             .filter { it.second < dp(24) }
             .minByOrNull { it.second }
-            ?.let { KnobHit(it.first.name, it.first.center) }
+            ?.let { KnobHit(it.first.name, it.first.center, Offset(it.first.center.x, it.first.y)) }
     }
 
     fun valueFor(s: PageState, name: String, y: Float): Int = when (name) {
@@ -429,8 +429,9 @@ fun Timeline(state: PageState, modifier: Modifier = Modifier) {
                         drawLine(ink2, Offset(g.left, y), Offset(g.right, y), hair, pathEffect = dashed(3.dp.toPx(), 3.dp.toPx()))
                         val l = tm.measure("进泵线 " + f2(entry / 1000f) + " V", small)
                         val ly = (y - l.size.height - 1.dp.toPx()).coerceAtLeast(g.vTop)
-                        drawRoundRect(cs.surfaceContainerLow.copy(alpha = 0.8f), Offset(g.left + 3.dp.toPx(), ly), Size(l.size.width + 6.dp.toPx(), l.size.height.toFloat()), CornerRadius(3.dp.toPx()))
-                        drawText(l, topLeft = Offset(g.left + 6.dp.toPx(), ly))
+                        val lx = g.right - 118.dp.toPx() - l.size.width
+                        drawRoundRect(cs.surfaceContainerLow.copy(alpha = 0.8f), Offset(lx - 3.dp.toPx(), ly), Size(l.size.width + 6.dp.toPx(), l.size.height.toFloat()), CornerRadius(3.dp.toPx()))
+                        drawText(l, topLeft = Offset(lx, ly))
                     }
                 }
 

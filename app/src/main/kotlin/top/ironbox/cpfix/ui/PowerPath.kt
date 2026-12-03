@@ -68,7 +68,7 @@ class PathGeom(val width: Float, d: Density) {
     private val density = d.density
     fun dp(v: Number): Float = v.toFloat() * density
 
-    val height = dp(228)
+    val height = dp(246)
     val cy = dp(112)
     val c1 = Offset(dp(52), cy)
     val r1 = dp(44)
@@ -259,9 +259,6 @@ fun PowerPath(state: PageState, modifier: Modifier = Modifier) {
                 val t0 = g.onRing(highSoc, g.ringR - g.ringW / 2 - 2.dp.toPx())
                 val t1 = g.onRing(highSoc, g.ringR + g.ringW / 2 + 4.dp.toPx())
                 drawLine(ink, t0, t1, 2.dp.toPx())
-                val tl = tm.measure("进泵 ${highSoc.roundToInt()} %", TextStyle(fontSize = 10.sp, color = ink2))
-                val tp = g.onRing(highSoc, g.ringR + g.ringW / 2 + 6.dp.toPx())
-                drawText(tl, topLeft = Offset((tp.x - tl.size.width / 2f).coerceIn(0f, size.width - tl.size.width), tp.y + 1.dp.toPx()))
                 // below the node: battery current (signed), voltage and temperature, always as numbers
                 val nums = tm.measure(
                     currentText(ibat ?: 0),
@@ -272,6 +269,8 @@ fun PowerPath(state: PageState, modifier: Modifier = Modifier) {
                 val vt = (vbat?.let { f2(it / 1000f) + " V" } ?: "—") + " · " + (temp?.let { f1(it / 10f) + " °C" } ?: "—")
                 val vl = tm.measure(vt, TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium, color = ink))
                 drawText(vl, topLeft = Offset((g.c2.x - vl.size.width / 2).coerceAtMost(size.width - vl.size.width - 2.dp.toPx()), ny + nums.size.height + 1.dp.toPx()))
+                val el = tm.measure("进泵线 ${highSoc.roundToInt()} %", TextStyle(fontSize = 11.sp, color = ink2))
+                drawText(el, topLeft = Offset((g.c2.x - el.size.width / 2).coerceAtMost(size.width - el.size.width - 2.dp.toPx()), ny + nums.size.height + vl.size.height + 2.dp.toPx()))
 
                 // limit clamp on the pump pair, at the end of the path where it acts
                 if (limit != null) {

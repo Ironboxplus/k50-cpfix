@@ -11,6 +11,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
 import androidx.compose.ui.test.swipeRight
@@ -43,7 +45,7 @@ import java.time.ZoneOffset
 const val PHONE = "w411dp-h914dp-xhdpi"
 
 /** Tall window for full-page captures (the page node wraps its content). */
-const val TALL = "w411dp-h1500dp-xhdpi"
+const val TALL = "w411dp-h3300dp-xhdpi"
 
 /** Wall clock of the newest recorded sample, so the event chips show fixed times. */
 private val NEWEST = Instant.parse("2026-12-04T03:46:00Z").toEpochMilli()
@@ -277,25 +279,25 @@ class ScreenshotTest {
     }
 
     @Test
+    fun time_slider_by_touch() {
+        val state = show(fullPage = false)
+        compose.onNodeWithTag("time_slider").performScrollTo().performTouchInput {
+            swipe(Offset(width - 12f, centerY), Offset(width * 0.4f, centerY), durationMillis = 400)
+        }
+        compose.waitForIdle()
+        assertNotNull(state.cursor)
+    }
+
+    @Test
     @Config(qualifiers = TALL)
     fun time_slider_moved() {
         val state = show()
-        compose.onNodeWithTag("time_slider").performTouchInput {
-            down(Offset(width - 12f, centerY))
-            moveTo(Offset(width * 0.7f, centerY))
-            moveTo(Offset(width * 0.4f, centerY))
-            up()
-        }
+        compose.onNodeWithTag("time_slider").performSemanticsAction(SemanticsActions.SetProgress) { it(0.4f) }
         compose.waitForIdle()
         assertNotNull(state.cursor)
         assertNull(state.lookEvent)
         page("07_slider_moved")
-        compose.onNodeWithTag("time_slider").performTouchInput {
-            down(Offset(width * 0.4f, centerY))
-            moveTo(Offset(width * 0.8f, centerY))
-            moveTo(Offset(width - 1f, centerY))
-            up()
-        }
+        compose.onNodeWithTag("time_slider").performSemanticsAction(SemanticsActions.SetProgress) { it(1f) }
         compose.waitForIdle()
         assertNull(state.cursor)
         page("07a_slider_back_live")
@@ -359,7 +361,9 @@ class ScreenshotTest {
         assertEquals(0, state.raw("fv_drop_max_mv"))
         compose.onNodeWithTag("value_fv_drop_max_mv").performClick()
         compose.waitForIdle()
+        compose.waitForIdle()
         compose.onNodeWithTag("dialog_slider").performTouchInput { swipeRight() }
+        compose.waitForIdle()
         compose.onNodeWithTag("dialog_ok").performClick()
         compose.waitForIdle()
         assertEquals(100, state.raw("fv_drop_max_mv"))

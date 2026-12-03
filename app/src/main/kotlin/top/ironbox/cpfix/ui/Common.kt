@@ -213,8 +213,8 @@ fun PageState.animated(name: String): Float {
 
 // ---------------------------------------------------------------- gestures
 
-/** A handle under a finger: its name and the centre of its knob. */
-class KnobHit(val name: String, val center: Offset)
+/** A handle under a finger: its name, the centre of its knob, and where its value sits (the line; a knob may be pushed inside the chart). */
+class KnobHit(val name: String, val center: Offset, val origin: Offset = center)
 
 /**
  * Handles on a chart. Only the knob itself reacts: a short touch on it is a tap ([onTap]), a long press picks
@@ -254,7 +254,7 @@ fun Modifier.knobGestures(
         }
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         onLift(hit.name)
-        val shift = hit.center - down.position
+        val shift = hit.origin - down.position
         drag(down.id) { c ->
             onDrag(hit.name, c.position + shift)
             c.consume()
