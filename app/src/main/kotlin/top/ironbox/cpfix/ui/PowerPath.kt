@@ -2,14 +2,10 @@ package top.ironbox.cpfix.ui
 
 import top.ironbox.cpfix.*
 
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.withInfiniteAnimationFrameMillis
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -32,7 +28,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableFloatState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,6 +56,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.max
@@ -148,7 +148,9 @@ fun PowerPath(state: PageState, modifier: Modifier = Modifier) {
     val limit = state.limitAt(i, relax, state.fvTarget(), state.predictedExit())
     val highSoc = state.animated("entry_high_soc").let { if (it < 1f) Vendor.DT_HIGH_SOC.toFloat() else it }
 
-    val active = booleanArrayOf(pumps && mI > 50, pumps && sI > 50, !pumps)
+    // the 5 V lane carries power only with a charger attached (null = history sample, recorded while online)
+    val online = (s.online ?: 1) != 0
+    val active = booleanArrayOf(pumps && mI > 50, pumps && sI > 50, !pumps && online)
     val laneW = floatArrayOf(mW, sW, max(battW, 0.5f))
     val laneI = floatArrayOf(mI / 1000f, sI / 1000f, max((s.ibatMa ?: 0) / 1000f, 0.2f))
     val spec = if (state.scrubbing) snap<Float>() else spring<Float>()
@@ -156,19 +158,42 @@ fun PowerPath(state: PageState, modifier: Modifier = Modifier) {
         val target = if (active[k]) (2.5f + 1.1f * laneW[k]).coerceIn(2.5f, 13f) else 0f
         animateFloatAsState(target, spec, label = "lane$k").value
     }
-    val flow = rememberInfiniteTransition(label = "flow")
-    val phase by flow.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(1000, easing = LinearEasing)),
-        label = "phase",
-    )
+    // Flowing dots: their own layer, phase read only while drawing it, about 30 updates a second, and
+    // nothing at all without current (the frame clock pauses while the activity is stopped).
+    val phase = remember { mutableFloatStateOf(0f) }
+    val flowing = active.any { it }
+    if (flowing) {
+        LaunchedEffect(Unit) {
+            // infinite-animation frames: tests (InfiniteAnimationPolicy) stop them instead of waiting forever
+            val start = withInfiniteAnimationFrameMillis { it }
+            while (true) {
+                withInfiniteAnimationFrameMillis { now -> phase.floatValue = ((now - start) % FLOW_PERIOD_MS) / FLOW_PERIOD_MS.toFloat() }
+                delay(FLOW_FRAME_MS)
+            }
+        }
+    }
 
     BoxWithConstraints(modifier.fillMaxWidth()) {
         val g = remember(constraints.maxWidth, density) { PathGeom(constraints.maxWidth.toFloat(), density) }
         val paths = remember(g) { (0..2).map { g.lanePath(it) } }
         val measures = remember(paths) { paths.map { p -> PathMeasure().apply { setPath(p, false) } } }
         Box(Modifier.fillMaxWidth().height(with(density) { g.height.toDp() })) {
+            // lanes: idle ones thin and dashed, active ones thick (width = power)
+            Canvas(Modifier.fillMaxSize()) {
+                val idle = cs.outlineVariant
+                val laneColor = arrayOf(id.pump, id.pump, cs.onSurfaceVariant)
+                for (k in 0..2) {
+                    if (widths[k] < 1f) {
+                        drawPath(paths[k], idle, style = Stroke(1.5.dp.toPx(), pathEffect = dashed(4.dp.toPx(), 4.dp.toPx())))
+                    } else {
+                        drawPath(paths[k], laneColor[k].copy(alpha = 0.55f), style = Stroke(widths[k].dp.toPx(), cap = StrokeCap.Round))
+                    }
+                }
+            }
+            // dots on the active lanes (speed = current); the only layer redrawn while they move
+            if (flowing) {
+                FlowDots(phase, widths, laneI, measures, dotColors = arrayOf(Color.White.copy(alpha = 0.9f), Color.White.copy(alpha = 0.9f), cs.surface))
+            }
             Canvas(
                 Modifier
                     .fillMaxSize()
@@ -193,29 +218,6 @@ fun PowerPath(state: PageState, modifier: Modifier = Modifier) {
                 val idle = cs.outlineVariant
                 val buck = cs.onSurfaceVariant
                 val laneColor = arrayOf(id.pump, id.pump, buck)
-
-                // lanes: idle ones thin and dashed, active ones thick (width = power) with flowing dots (speed = current)
-                for (k in 0..2) {
-                    if (widths[k] < 1f) {
-                        drawPath(paths[k], idle, style = Stroke(1.5.dp.toPx(), pathEffect = dashed(4.dp.toPx(), 4.dp.toPx())))
-                    }
-                }
-                for (k in 0..2) {
-                    val w = widths[k].dp.toPx()
-                    if (widths[k] < 1f) continue
-                    drawPath(paths[k], laneColor[k].copy(alpha = 0.55f), style = Stroke(w, cap = StrokeCap.Round))
-                    val spacing = 15.dp.toPx()
-                    val steps = (laneI[k] * 4f).roundToInt().coerceIn(1, 12)
-                    val off = (phase * steps * spacing) % spacing
-                    val pm = measures[k]
-                    val len = pm.length
-                    var d = off
-                    val r = max(w * 0.3f, 1.6.dp.toPx())
-                    while (d < len) {
-                        drawCircle(if (k == 2) cs.surface else Color.White.copy(alpha = 0.9f), r, pm.getPosition(d))
-                        d += spacing
-                    }
-                }
 
                 // pump blocks / buck tag on each lane, V·A above active lanes
                 val pillText = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.Medium)
@@ -319,6 +321,35 @@ fun PowerPath(state: PageState, modifier: Modifier = Modifier) {
                 }
             }
             ParamPopover(state, "path")
+        }
+    }
+}
+
+private const val FLOW_PERIOD_MS = 1000L
+private const val FLOW_FRAME_MS = 33L
+
+@Composable
+private fun FlowDots(
+    phase: MutableFloatState,
+    widths: List<Float>,
+    laneI: FloatArray,
+    measures: List<PathMeasure>,
+    dotColors: Array<Color>,
+) {
+    Canvas(Modifier.fillMaxSize()) {
+        val ph = phase.floatValue
+        val spacing = 15.dp.toPx()
+        for (k in 0..2) {
+            if (widths[k] < 1f) continue
+            val steps = (laneI[k] * 4f).roundToInt().coerceIn(1, 12)
+            val pm = measures[k]
+            val len = pm.length
+            var d = (ph * steps * spacing) % spacing
+            val r = max(widths[k].dp.toPx() * 0.3f, 1.6.dp.toPx())
+            while (d < len) {
+                drawCircle(dotColors[k], r, pm.getPosition(d))
+                d += spacing
+            }
         }
     }
 }
