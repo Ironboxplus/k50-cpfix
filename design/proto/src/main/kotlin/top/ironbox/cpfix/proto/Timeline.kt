@@ -53,12 +53,12 @@ class TimelineGeom(val width: Float, d: Density) {
     val barTop = stripBottom + dp(2)
     val barBottom = barTop + dp(4)
     val cTop = dp(36)
-    val cBottom = cTop + dp(118)
+    val cBottom = cTop + dp(104)
     val vTop = cBottom + dp(14)
-    val vBottom = vTop + dp(100)
+    val vBottom = vTop + dp(76)
     val chipTop = vBottom + dp(8)
     val tTop = vBottom + dp(42)
-    val tBottom = tTop + dp(100)
+    val tBottom = tTop + dp(84)
     val height = tBottom + dp(22)
     val knobW = dp(48)
     val knobH = dp(20)
@@ -156,7 +156,7 @@ class TimelineGeom(val width: Float, d: Density) {
 
     fun taperKnob(s: ProtoState, reduce: Float): Offset? {
         val at = taperStart(s) ?: return null
-        return Offset(x(at), cy(taperFcc(s, at) - reduce))
+        return Offset(maxOf(x(at), left + dp(10)), cy(taperFcc(s, at) - reduce))
     }
 
     fun hit(s: ProtoState, p: Offset): String? {
