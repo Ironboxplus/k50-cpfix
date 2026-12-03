@@ -485,3 +485,51 @@ IBUS 从未超过发出的电流，即跟随上限在这次 135 W 爬升中一�
 **验收**：`/sys/kernel/cpfix/source_limit` 的 `tracked` 在每次 TUNE 增长、`ibus_high` 为本次最高 IBUS；dmesg
 每个 TUNE 会话一行 `source_limit: tracking current`；`[pd_set_cap_xm] … mA:` 不再是 4500/3690，而是约
 IBUS+300。20 W 源在 SOC 40–60%（20 mV 步长）首次插电不再在 ~20 W 断开。
+
+**结果（12-03 上机，否定）**：0.2.37 下 20 W 源仍在 IBUS 2.06 A、请求 2379 mA 时软复位。限流点不是原因，
+跟随逻辑保留到 PHYCTRL9 试验结束后再删（不同时改两个变量）。
+
+## 13. MT6375 PHYCTRL9 试验（0.2.38，`tcpc_phy9`，默认不动）
+
+### 13.1 依据（12-03 调试日志 `pd_dbg_info.dbg_log_en=Y`）
+
+- 手机发出的请求 218/218 收到充电头的 GoodCRC；充电头发来的 Accept/PS_RDY 有重发（同一 MessageID 收到两次，
+  `Repeat msg`），即充电头没收到手机芯片自动回的 GoodCRC。只丢这一个方向。
+- 丢失率随总线电流变：IBUS<2000 mA 93 次 AMS 重发 2 次（2%），≥2000 mA 60 次重发 10 次（17%）。与驱动处理
+  延迟、其他 I2C 活动无关；通路电阻与 135 W 源同量级。
+- 重发撞上未排空的接收缓冲（RX_OVERFLOW），再丢一次充电头就软复位；这只头软复位后接不住硬复位。
+- 手机发请求时总线早已空闲；回 GoodCRC 时紧跟在充电头发完之后。两者差在发送时刻，PHY 和线路是同一套。
+
+### 13.2 寄存器
+
+| 芯片 | 寄存器 | 值 | 厂商注释 |
+|---|---|---|---|
+| MT6375 | PHYCTRL9 0xAC | 0x3C | "Retry period = 26.208us" |
+| MT6362 | PHYCTRL9 0xAC | 0x3C | "Retry period = 24.96us" |
+| MT6360 | PHY_CTRL12 0xCB | 0x3C | "Retry period setting, 416ns per step" |
+| RT1718S | PHYCTRL9 0xAC | （chrome-ec 只定义不写） | — |
+
+三颗同源芯片都设在 PD tInterFrameGap 下限 25 µs 附近。公开资料没有位定义。两种读法：(a) PHY 发送前（含自动
+GoodCRC）的帧间隔；(b) 自己发送收不到 GoodCRC 时重试前的等待（PD3 tRetry ≤195 µs）。60 µs 在两种读法下都合规
+（GoodCRC 须在 tTransmit 195 µs 内开始）。若是 (b)，手机的请求从不重试，改了看不到变化——那时结论是“这个寄存器
+不管 GoodCRC 时刻”，不是“间隔不是原因”。
+
+厂商驱动只在 `mt6375_tcpc_init` 写它（probe；`tcpci_init` 另一调用点是 Attached.SRC 退出，手机作 sink 时不走），
+所以运行时写入保持到重启。MFD regmap（`dev_get_regmap(5-0034)`，16 位地址，bank 0 = TCPC 0x4E，无缓存）就是
+TCPC 驱动自己用的那个，regmap 锁与驱动互斥。手机上没有 debugfs/`/dev/i2c-5`/`mt6375-dbg`，只能由模块写。
+
+### 13.3 实现（`kernel/cpfix_phy.h`）
+
+- `/sys/module/cpfix/parameters/tcpc_phy9`：0 = 开机值；0x3C–0xFF = 原始值（436.8 ns/步，60 µs = 0x89）。
+  写入即生效；不进 CPFIX_PARAMS、cpfix.conf、开机白名单，重启或重装模块回到不动。与 `enable` 无关。
+- 第一次写之前读出当前值，必须是 0x3C 否则不动（`err=-EPROTO`）；写后回读，不一致立即写回开机值（`err=-EIO`）。
+- rmmod 写回开机值。
+- `/sys/kernel/cpfix/tcpc_phy9`：每次 cat 读一次寄存器：`now= now_ns= read= want= boot= writes= err=`。
+
+### 13.4 试验方法
+
+同一只 20 W 源、同一根线，`dbg_log_en=Y`，记录器在跑。A/B 用同一个模块在会话之间切换（不重装）：
+`echo 0x89 > …/tcpc_phy9` 与 `echo 0 > …/tcpc_phy9`，每次切换前后 cat 节点确认 `now`。
+指标：≥2 A 时 AMS 的重发率（`Repeat msg`/RX_OVERFLOW，`pd_repeat_load.py`），基线 17%（10/60）；软复位次数。
+约 60 个 ≥2 A AMS 若重发 ≤2 次（对 10/60），Fisher 单侧 p≈0.015，可认为有效；重发率不变则否定 (a)+间隔假设
+或说明寄存器不是 (a)。回退：`echo 0 > /sys/module/cpfix/parameters/tcpc_phy9` 或 rmmod。
