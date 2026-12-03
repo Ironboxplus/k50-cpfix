@@ -193,8 +193,7 @@ private fun LogSection(lines: List<String>) {
     if (open) {
         Surface(color = cs.surfaceContainerHigh, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
             Text(
-                if (lines.isEmpty()) "无" else lines.joinToString("
-"),
+                if (lines.isEmpty()) "无" else lines.joinToString("\n"),
                 fontFamily = FontFamily.Monospace,
                 fontSize = 10.sp,
                 lineHeight = 13.sp,
