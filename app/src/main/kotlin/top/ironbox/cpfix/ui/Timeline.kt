@@ -12,12 +12,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Thermostat
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -26,13 +26,19 @@ import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -57,7 +63,7 @@ data class Ranges(
 ) {
     companion object {
         fun of(s: PageState): Ranges {
-            val vis = s.samples.subList(s.firstVisible, s.samples.size)
+            val vis = s.samples.subList(s.firstVisible, s.visibleEnd.coerceAtLeast(s.firstVisible + 1).coerceAtMost(s.samples.size))
             val i = vis.mapNotNull { it.ibatMa }
             val v = vis.mapNotNull { it.vbatMv }
             val t = vis.mapNotNull { it.tempDc }
@@ -86,22 +92,23 @@ class TimelineGeom(
     fun dp(v: Number): Float = v.toFloat() * density
 
     val left = dp(34)
-    val right = width - dp(58)
+    val right = width - dp(22)
     val stripTop = 0f
     val stripBottom = dp(18)
     val barTop = stripBottom + dp(2)
     val barBottom = barTop + dp(4)
-    val cTop = dp(36)
+
+    // each chart: a title row (name and current value), then the plot
+    val cTitle = dp(40)
+    val cTop = cTitle + dp(20)
     val cBottom = cTop + dp(104)
-    val vTop = cBottom + dp(14)
-    // 4.5 mV/dp for this session: the 4.33-4.44 handles keep the spacing they had before the range grew
+    val vTitle = cBottom + dp(10)
+    val vTop = vTitle + dp(20)
     val vBottom = vTop + dp(100)
-    val chipTop = vBottom + dp(8)
-    val tTop = vBottom + dp(42)
+    val tTitle = vBottom + dp(10)
+    val tTop = tTitle + dp(20)
     val tBottom = tTop + dp(84)
     val height = tBottom + dp(22)
-    val knobW = dp(48)
-    val knobH = dp(20)
 
     /** Linear time axis over the window [t0, t1]. */
     fun x(time: Double): Float {
@@ -114,7 +121,7 @@ class TimelineGeom(
         return t0 + f * (t1 - t0)
     }
 
-    /** Grid lines: whole steps back from the right edge ("now"), as seconds ago. */
+    /** Grid lines: whole steps back from the right edge of the window, as seconds. */
     fun ticks(): List<Int> {
         val span = t1 - t0
         val step = TICK_STEPS.first { span / it <= 6.0 || it == TICK_STEPS.last() }
@@ -133,105 +140,64 @@ class TimelineGeom(
     fun vyRaw(mv: Float) = vTop + (range.vMax - mv) / (range.vMax - range.vMin) * (vBottom - vTop)
     fun tyRaw(dc: Float) = tTop + (range.tMax - dc) / (range.tMax - range.tMin) * (tBottom - tTop)
 
+    /**
+     * A handle: a knob on its threshold line (grabbed by long press) and a label with name and value next to
+     * it, above the line or below it.
+     */
     class Knob(
         val name: String,
+        val label: String,
+        val value: String,
+        /** Where the threshold line is drawn. */
         val y: Float,
-        val text: String,
+        val center: Offset,
         val lineVisible: Boolean,
-        val hatched: Boolean = false,
-        val plus: Boolean = false,
-        /** Icon shown in the knob (the current chart has two kinds of limit). */
-        val icon: Limit? = null,
-        /** A bare hatched tab without a number (drop band of zero depth). */
-        val narrow: Boolean = false,
+        val labelAbove: Boolean,
+        val dashedLine: Boolean = false,
     )
 
-    class Placed(val k: Knob, val rect: Rect, val col: Int)
+    private val knobR = dp(8)
 
-    private fun clampY(y: Float, top: Float, bottom: Float) = y.coerceIn(top + knobH / 2, bottom - knobH / 2)
+    private fun clampY(y: Float, top: Float, bottom: Float) = y.coerceIn(top + knobR, bottom - knobR)
 
-    private fun amps(ma: Float): String = f1(ma / 1000f) + if (ma > range.cMax) "↑" else ""
+    private fun amps(ma: Float): String = f1(ma / 1000f) + " A" + if (ma > range.cMax) "↑" else ""
 
-    fun knobSpecs(s: PageState, v: (String) -> Float): List<Knob> = buildList {
+    /** The handles on the charts: manual current limit (only when set), voltage ceiling, the two temperatures. */
+    fun knobs(s: PageState, v: (String) -> Float = { s.effShown(it).toFloat() }): List<Knob> = buildList {
+        val kx = right - dp(4)
         val cap = v("fcc_cap_ma")
-        if (cap < 1f) {
-            add(Knob("fcc_cap_ma", cTop + knobH / 2, "+", lineVisible = false, plus = true, icon = Limit.MANUAL))
-        } else {
-            add(Knob("fcc_cap_ma", clampY(cy(cap), cTop, cBottom), amps(cap), cap <= range.cMax, icon = Limit.MANUAL))
-        }
-        if (s.eff("thermal_override") == 1) {
-            val o = v("thermal_override_ma")
-            add(Knob("thermal_override_ma", clampY(cy(o), cTop, cBottom), amps(o), o <= range.cMax, icon = Limit.THERMAL))
+        if (cap >= 1f) {
+            val cyv = clampY(cy(cap), cTop, cBottom)
+            add(Knob("fcc_cap_ma", "手动电流上限", amps(cap), cy(cap), Offset(kx, cyv), cap <= range.cMax, labelAbove = cyv - cTop > dp(34)))
         }
         val ceil = v("fv_ceiling_mv")
-        val drop = v("fv_drop_max_mv")
-        val fv = min(ceil, Vendor.DT_FV_MV - min(Vendor.CYCLE_DROP_MV.toFloat(), drop))
-        val entry = fv - v("entry_vbat_margin_mv")
-        // the 4.4x handles sit near the top: let them reach a little above the chart so their order is kept
-        val vTopKnob = vTop - dp(6)
-        add(Knob("fv_ceiling_mv", clampY(vy(ceil), vTopKnob, vBottom), f2(ceil / 1000f), true))
-        add(
-            Knob(
-                "fv_drop_max_mv", clampY(vy(Vendor.DT_FV_MV - drop), vTopKnob, vBottom),
-                f2((Vendor.DT_FV_MV - drop) / 1000f), drop >= 1f, hatched = true, narrow = drop < 1f,
-            ),
-        )
-        add(Knob("entry_vbat_margin_mv", clampY(vy(entry), vTopKnob, vBottom), f2(entry / 1000f), true))
+        add(Knob("fv_ceiling_mv", "电压上限", f2(ceil / 1000f) + " V", vy(ceil), Offset(kx, clampY(vy(ceil), vTop, vBottom)), true, labelAbove = false))
         val hi = v("batt_temp_hi")
         val lo = v("batt_temp_lo")
-        add(Knob("batt_temp_hi", clampY(ty(hi), tTop, tBottom), f1(hi / 10f), true))
-        add(Knob("batt_temp_lo", clampY(ty(lo), tTop, tBottom), f1(lo / 10f), true))
+        add(Knob("batt_temp_hi", "温控恢复", f1(hi / 10f) + " °C", ty(hi), Offset(kx, clampY(ty(hi), tTop, tBottom)), true, labelAbove = true))
+        add(
+            Knob(
+                "batt_temp_lo", "温控放宽", f1(lo / 10f) + " °C", ty(lo),
+                Offset(kx - dp(40), clampY(ty(lo), tTop, tBottom)), true, labelAbove = false, dashedLine = true,
+            ),
+        )
     }
 
-    /** Knobs sit in the right gutter; one that would overlap another moves one column to the left. */
-    fun place(specs: List<Knob>): List<Placed> {
-        val placed = ArrayList<Placed>()
-        for (k in specs.sortedBy { it.y }) {
-            var col = 0
-            while (placed.any { it.col == col && abs(it.k.y - k.y) < knobH + dp(2) }) col++
-            val x = right + dp(6) - col * (knobW + dp(4))
-            val w = if (k.narrow) dp(22) else knobW
-            placed += Placed(k, Rect(x + knobW - w, k.y - knobH / 2, x + knobW, k.y + knobH / 2), col)
-        }
-        return placed
-    }
-
-    fun knobs(s: PageState, v: (String) -> Float = { s.effShown(it).toFloat() }): List<Placed> = place(knobSpecs(s, v))
-
-    /** Start of the last taper run (the step the vendor tries to cut), and the FCC it would cut from. */
-    fun taperStart(s: PageState): Double? = s.taperExit(s.fvTarget())?.let { it - (Vendor.TAPER_DONE_COUNT - 1) }
-
-    fun taperFcc(s: PageState, at: Double): Float = (s.view[s.indexAt(at)].fccEffMa ?: 2600).toFloat()
-
-    fun taperKnob(s: PageState, reduce: Float): Offset? {
-        val at = taperStart(s) ?: return null
-        return Offset(maxOf(x(at), left + dp(10)), cy(taperFcc(s, at) - reduce))
-    }
-
-    fun hit(s: PageState, p: Offset): String? {
+    /** The knob under a finger (touch radius about 24 dp), the nearest one when several are in reach. */
+    fun hit(s: PageState, p: Offset): KnobHit? {
         if (!s.enabled) return null
-        val ks = knobs(s)
-        ks.firstOrNull { it.rect.inflate(dp(5)).contains(p) }?.let { return it.k.name }
-        taperKnob(s, s.eff("taper_reduce_ma").toFloat())?.let { if ((it - p).getDistance() < dp(16)) return "taper_reduce_ma" }
-        if (p.x in left..right) {
-            val near = ks.filter { it.k.lineVisible }.minByOrNull { abs(it.k.y - p.y) }
-            if (near != null && abs(near.k.y - p.y) < dp(9)) return near.k.name
-        }
-        return null
+        return knobs(s)
+            .map { it to (it.center - p).getDistance() }
+            .filter { it.second < dp(24) }
+            .minByOrNull { it.second }
+            ?.let { KnobHit(it.first.name, it.first.center) }
     }
 
     fun valueFor(s: PageState, name: String, y: Float): Int = when (name) {
-        "fcc_cap_ma" -> if (y < cTop + dp(6)) 0 else snapStep(cVal(y), 100).coerceAtLeast(500)
-        "thermal_override_ma" -> if (y < cTop + dp(6)) 12400 else snapStep(cVal(y), 100)
+        "fcc_cap_ma" -> snapStep(cVal(y), 100).coerceAtLeast(500)
         "fv_ceiling_mv" -> snapStep(vVal(y), 10)
-        "fv_drop_max_mv" -> snapStep(Vendor.DT_FV_MV - vVal(y), 10)
-        "entry_vbat_margin_mv" -> snapStep(s.fvTarget() - vVal(y), 10)
         "batt_temp_hi" -> snapStep(tVal(y), 10)
         "batt_temp_lo" -> min(snapStep(tVal(y), 10), s.eff("batt_temp_hi") - Vendor.BAND_MIN_GAP)
-        "taper_reduce_ma" -> {
-            val at = taperStart(s) ?: 0.0
-            snapStep(taperFcc(s, at) - cVal(y), 100)
-        }
         else -> s.raw(name)
     }
 
@@ -240,11 +206,8 @@ class TimelineGeom(
         /** Column width of the data traces: denser columns become a min/max band with a median line. */
         const val COLUMN_DP = 6f
 
-        fun of(width: Float, d: Density, s: PageState) = TimelineGeom(width, d, Ranges.of(s), s.winStart, s.tEnd)
-        val PARAMS = listOf(
-            "fcc_cap_ma", "thermal_override_ma", "taper_reduce_ma", "fv_ceiling_mv", "fv_drop_max_mv",
-            "entry_vbat_margin_mv", "batt_temp_hi", "batt_temp_lo",
-        )
+        fun of(width: Float, d: Density, s: PageState) = TimelineGeom(width, d, Ranges.of(s), s.winStart, s.winEnd)
+        val PARAMS = listOf("fcc_cap_ma", "fv_ceiling_mv", "fv_drop_max_mv", "entry_vbat_margin_mv", "batt_temp_hi", "batt_temp_lo")
     }
 }
 
@@ -254,9 +217,9 @@ fun Timeline(state: PageState, modifier: Modifier = Modifier) {
     val cs = MaterialTheme.colorScheme
     val tm = rememberTextMeasurer()
     val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
     val limitPainters = rememberLimitPainters()
     val thermo = rememberVectorPainter(Icons.Filled.Thermostat)
-    val plus = rememberVectorPainter(Icons.Filled.Add)
     val anim: Map<String, Float> = TimelineGeom.PARAMS.associateWith { state.animated(it) }
 
     val relax = state.relaxStates()
@@ -265,44 +228,36 @@ fun Timeline(state: PageState, modifier: Modifier = Modifier) {
     val changed = state.exitChanged(pred)
     val spans = state.limitSpans(relax, fv, pred)
     val predX by animateFloatAsState(
-        targetValue = (pred ?: state.tEnd).toFloat(),
+        targetValue = (pred ?: state.winEnd).toFloat(),
         animationSpec = if (state.drag != null) snap<Float>() else spring<Float>(),
         label = "pred",
     )
     val enabled = state.enabled
     val events = remember(state.samples) { counterEvents(state.samples) }
+    val ranges = Ranges.of(state)
+    val winStart = state.winStart
+    val winEnd = state.winEnd
 
     BoxWithConstraints(modifier.fillMaxWidth()) {
-        val g = remember(constraints.maxWidth, density) { TimelineGeom.of(constraints.maxWidth.toFloat(), density, state) }
+        val g = remember(constraints.maxWidth, density, ranges, winStart, winEnd) {
+            TimelineGeom(constraints.maxWidth.toFloat(), density, ranges, winStart, winEnd)
+        }
+        // the gesture detector lives on across data updates (a restart would drop a handle in the hand)
+        val geom = rememberUpdatedState(g)
         val heightDp = with(density) { g.height.toDp() }
         Box(Modifier.fillMaxWidth().height(heightDp)) {
             Canvas(
                 Modifier
                     .fillMaxSize()
                     .testTag("timeline")
-                    .paramGestures(
-                        key = g,
-                        axis = DragAxis.Vertical,
-                        hitTest = { p -> g.hit(state, p) },
-                        onDrag = { name, p -> state.preview(name, g.valueFor(state, name, p.y)) },
+                    .knobGestures(
+                        key = Unit,
+                        haptic = haptic,
+                        hitTest = { p -> geom.value.hit(state, p) },
+                        onLift = { state.lifted = it },
+                        onDrag = { name, p -> state.preview(name, geom.value.valueFor(state, name, p.y)) },
                         onDragEnd = { state.endDrag() },
-                        onTap = { p ->
-                            val name = g.hit(state, p)
-                            if (name != null) {
-                                val k = g.knobs(state).firstOrNull { it.k.name == name }
-                                val anchor = k?.rect?.center
-                                    ?: g.taperKnob(state, state.eff("taper_reduce_ma").toFloat())
-                                    ?: p
-                                state.popover = Popover(name, "timeline", anchor)
-                            } else if (p.x in g.left..g.right) {
-                                state.cursor = g.timeAt(p.x)
-                            }
-                        },
-                        onScrub = { x ->
-                            state.scrubbing = true
-                            state.cursor = g.timeAt(x)
-                        },
-                        onScrubEnd = { state.scrubbing = false },
+                        onTap = { p -> geom.value.hit(state, p)?.let { state.popover = Popover(it.name, "timeline", it.center) } },
                     ),
             ) {
                 val hair = 1.dp.toPx()
@@ -310,7 +265,7 @@ fun Timeline(state: PageState, modifier: Modifier = Modifier) {
                 val ink = cs.onSurface
                 val ink2 = cs.onSurfaceVariant
                 val small = TextStyle(fontSize = 10.sp, color = ink2)
-                val n = state.n
+                val n = state.visibleEnd
                 val v0 = state.firstVisible
                 val ts = state.t
                 val pumps = state.pumpsOn
@@ -319,6 +274,7 @@ fun Timeline(state: PageState, modifier: Modifier = Modifier) {
                 val knobs = g.knobs(state) { anim.getValue(it) }
                 val rec = state.recordedExitT
                 val predBuck = if (changed && rec != null && predX < rec) predX.toDouble() to rec else null
+                val behind = state.tEnd - winEnd
 
                 // ---- grids: time (shared), then each chart's value axis
                 for (ago in g.ticks()) {
@@ -328,7 +284,9 @@ fun Timeline(state: PageState, modifier: Modifier = Modifier) {
                     }
                     val nearCursor = state.cursor?.let { abs(g.x(it) - x) < 24.dp.toPx() } == true
                     if (!nearCursor) {
-                        textAt(tm, tickText(ago), x, g.tBottom + 4.dp.toPx(), small, if (ago == 0) 1f else 0.5f, 0f)
+                        // the right end of a live window is "now"; a frozen window counts back from now, like the slider
+                        val label = if (behind < 1.0) tickText(ago) else agoText(ago + behind)
+                        textAt(tm, label, x, g.tBottom + 4.dp.toPx(), small, if (ago == 0) 1f else 0.5f, 0f)
                     }
                 }
                 var a = ceil(g.range.cMin / 1000f).toInt() * 1000
@@ -350,6 +308,19 @@ fun Timeline(state: PageState, modifier: Modifier = Modifier) {
                     drawLine(grid, Offset(g.left, y), Offset(g.right, y), hair / 2)
                     textAt(tm, if (dc == 450) "45 °C" else "${dc / 10}", g.left - 4.dp.toPx(), y, small, 1f, 0.5f)
                 }
+
+                // ---- title rows: what each chart shows and its value at the viewed moment
+                val si = state.shownIndex
+                val ibat = state.recent(si) { it.ibatMa }
+                val vbat = state.recent(si) { it.vbatMv }
+                val temp = state.recent(si) { it.tempDc }
+                val relaxedNow = relax.getOrElse(si) { false }
+                titleRow(tm, g.cTitle, "电池电流", ibat?.let { currentText(it) } ?: "—", null, ink, ink2)
+                titleRow(tm, g.vTitle, "电池电压", vbat?.let { f2(it / 1000f) + " V" } ?: "—", null, ink, ink2)
+                titleRow(
+                    tm, g.tTitle, "电池温度", temp?.let { f1(it / 10f) + " °C" } ?: "—",
+                    if (state.eff("thermal_override") != 0 && relaxedNow) "温控已放宽" else "系统温控", ink, ink2,
+                )
 
                 // ---- state strip: which path carried the charge; hatched = where it would switch earlier
                 val strip = Rect(g.left, g.stripTop, g.right, g.stripBottom)
@@ -387,6 +358,7 @@ fun Timeline(state: PageState, modifier: Modifier = Modifier) {
                 }
                 var lastIcon = -1e9f
                 for (span in spans) {
+                    if (span.from >= n) continue
                     val x0 = g.x(ts[span.from])
                     val x1 = if (span.to + 1 < n) g.x(ts[span.to + 1]) else g.right
                     val c = if (span.limit.critical) id.critical else id.warn
@@ -404,7 +376,7 @@ fun Timeline(state: PageState, modifier: Modifier = Modifier) {
                 // ---- events from the cumulative counters: one mark per event, below the limit bar
                 val markY = g.barBottom + 6.dp.toPx()
                 for (ev in events) {
-                    if (ev.index < v0) continue
+                    if (ev.index < v0 || ev.index >= n) continue
                     val x = g.x(ts[ev.index])
                     val r = 3.dp.toPx()
                     val c = Offset(x, markY)
@@ -419,12 +391,14 @@ fun Timeline(state: PageState, modifier: Modifier = Modifier) {
 
                 // ---- zones under the data: pump-exit zone of the cap, drop band, thermal state, band
                 val cap = anim.getValue("fcc_cap_ma")
-                if (cap >= 1f && cap < Vendor.PUMP_MIN_FCC_MA || state.isDragging("fcc_cap_ma")) {
+                if (cap >= 1f && cap < Vendor.PUMP_MIN_FCC_MA) {
                     hatch(Rect(g.left, g.cy(Vendor.PUMP_MIN_FCC_MA.toFloat()), g.right, g.cy(0f)), id.warn.copy(alpha = 0.55f), 6.dp.toPx(), hair)
                 }
                 val drop = anim.getValue("fv_drop_max_mv")
                 if (drop > 1f) {
-                    hatch(Rect(g.left, g.vy(Vendor.DT_FV_MV.toFloat()), g.right, g.vy(Vendor.DT_FV_MV - drop)), ink2.copy(alpha = 0.5f), 5.dp.toPx(), hair)
+                    val band = Rect(g.left, g.vy(Vendor.DT_FV_MV.toFloat()), g.right, g.vy(Vendor.DT_FV_MV - drop))
+                    hatch(band, ink2.copy(alpha = 0.5f), 5.dp.toPx(), hair)
+                    textAt(tm, "循环次数降压", g.left + 4.dp.toPx(), band.bottom - 1.dp.toPx(), small, 0f, 1f)
                 }
                 var i0 = v0
                 while (i0 < n) {
@@ -445,15 +419,26 @@ fun Timeline(state: PageState, modifier: Modifier = Modifier) {
                 val bandOn = state.eff("thermal_override") == 1
                 drawRect(ink.copy(alpha = if (bandOn) 0.08f else 0.04f), Offset(g.left, g.ty(hi)), Size(g.right - g.left, g.ty(lo) - g.ty(hi)))
 
-                // ---- parameter lines (under the data, so the recording stays readable)
-                for (k in knobs) {
-                    if (!k.k.lineVisible) continue
-                    val effect = when (k.k.name) {
-                        "entry_vbat_margin_mv", "batt_temp_lo", "thermal_override_ma" -> dashed(5.dp.toPx(), 3.dp.toPx())
-                        else -> null
+                // ---- passive: the line the battery must be below for the pumps to start (edited in the settings)
+                run {
+                    val ceilV = anim.getValue("fv_ceiling_mv")
+                    val fvNow = min(ceilV, Vendor.DT_FV_MV - min(Vendor.CYCLE_DROP_MV.toFloat(), drop))
+                    val entry = fvNow - anim.getValue("entry_vbat_margin_mv")
+                    if (entry >= g.range.vMin) {
+                        val y = g.vy(entry)
+                        drawLine(ink2, Offset(g.left, y), Offset(g.right, y), hair, pathEffect = dashed(3.dp.toPx(), 3.dp.toPx()))
+                        val l = tm.measure("进泵线 " + f2(entry / 1000f) + " V", small)
+                        val ly = (y - l.size.height - 1.dp.toPx()).coerceAtLeast(g.vTop)
+                        drawRoundRect(cs.surfaceContainerLow.copy(alpha = 0.8f), Offset(g.left + 3.dp.toPx(), ly), Size(l.size.width + 6.dp.toPx(), l.size.height.toFloat()), CornerRadius(3.dp.toPx()))
+                        drawText(l, topLeft = Offset(g.left + 6.dp.toPx(), ly))
                     }
-                    val width = if (k.k.name == "fv_drop_max_mv") hair else 1.5.dp.toPx()
-                    drawLine(ink.copy(alpha = handleAlpha), Offset(g.left, k.k.y), Offset(maxOf(g.right, k.rect.left), k.k.y), width, pathEffect = effect)
+                }
+
+                // ---- handle lines (under the data, so the recording stays readable)
+                for (k in knobs) {
+                    if (!k.lineVisible) continue
+                    val effect = if (k.dashedLine) dashed(5.dp.toPx(), 3.dp.toPx()) else null
+                    drawLine(ink.copy(alpha = handleAlpha), Offset(g.left, k.y), Offset(g.right, k.y), 1.5.dp.toPx(), pathEffect = effect)
                 }
 
                 // ---- data: battery current (area split at 0 A), FCC in force (thin step), vbat, temperature.
@@ -515,31 +500,12 @@ fun Timeline(state: PageState, modifier: Modifier = Modifier) {
                     drawPath(tt.band, id.battery.copy(alpha = 0.3f))
                     drawPath(Path().apply { through(tt.points) }, id.battery, style = Stroke(1.5.dp.toPx()))
                 }
-                if (changed && pred != null) {
+                if (changed && pred != null && pred <= winEnd) {
                     val x = g.x(predX.toDouble())
                     drawLine(ink, Offset(x, g.stripTop), Offset(x, g.vBottom), 1.5.dp.toPx(), pathEffect = dashed(4.dp.toPx(), 3.dp.toPx()))
                 }
 
-                // ---- taper step the vendor tries to cut near full (its knob is the step's foot)
-                g.taperKnob(state, anim.getValue("taper_reduce_ma"))?.let { k ->
-                    val top = g.cy(g.taperFcc(state, g.taperStart(state) ?: 0.0))
-                    val c = ink.copy(alpha = handleAlpha)
-                    drawLine(c, Offset(k.x, top), Offset(k.x, k.y), 1.5.dp.toPx(), pathEffect = dashed(3.dp.toPx(), 2.dp.toPx()))
-                    drawLine(c, Offset(k.x - 6.dp.toPx(), top), Offset(k.x + 6.dp.toPx(), top), 1.5.dp.toPx())
-                    val dragging = state.isDragging("taper_reduce_ma")
-                    drawCircle((if (dragging) cs.primary else cs.surfaceContainerHighest).copy(alpha = handleAlpha), 6.dp.toPx(), k)
-                    drawCircle(c, 6.dp.toPx(), k, style = Stroke(1.5.dp.toPx()))
-                    val label = tm.measure("−" + f1(anim.getValue("taper_reduce_ma") / 1000f), small.copy(color = ink, fontWeight = FontWeight.Medium))
-                    val lx = k.x + 9.dp.toPx()
-                    val ly = k.y - label.size.height / 2f
-                    drawRoundRect(
-                        cs.surfaceContainerLow.copy(alpha = 0.85f), Offset(lx - 2.dp.toPx(), ly),
-                        Size(label.size.width + 4.dp.toPx(), label.size.height.toFloat()), CornerRadius(3.dp.toPx()),
-                    )
-                    drawText(label, topLeft = Offset(lx, ly))
-                }
-
-                // ---- replay cursor
+                // ---- the viewed moment while looking back
                 state.cursor?.let { cur ->
                     val x = g.x(cur)
                     val i = state.indexAt(cur)
@@ -555,7 +521,7 @@ fun Timeline(state: PageState, modifier: Modifier = Modifier) {
                         drawCircle(cs.surfaceContainerLow, 4.5.dp.toPx(), Offset(x, y))
                         drawCircle(id.battery, 3.dp.toPx(), Offset(x, y))
                     }
-                    val label = agoText(state.tEnd - cur)
+                    val label = agoText(state.agoS)
                     val l = tm.measure(label, TextStyle(fontSize = 10.sp, fontWeight = FontWeight.Medium, color = cs.inverseOnSurface))
                     val w = l.size.width + 10.dp.toPx()
                     val h = l.size.height + 4.dp.toPx()
@@ -565,46 +531,50 @@ fun Timeline(state: PageState, modifier: Modifier = Modifier) {
                     drawText(l, topLeft = Offset(left + 5.dp.toPx(), top + 2.dp.toPx()))
                 }
 
-                // ---- knobs
-                val knobText = TextStyle(fontSize = 10.sp, fontWeight = FontWeight.Medium, color = ink)
+                // ---- handles: label with name and value, and the knob on the line
+                val labelText = TextStyle(fontSize = 10.sp, fontWeight = FontWeight.Medium, color = ink)
                 for (k in knobs) {
-                    val dragging = state.isDragging(k.k.name)
-                    val fill = (if (dragging) cs.primary else cs.surfaceContainerHighest).copy(alpha = handleAlpha)
-                    val textColor = (if (dragging) cs.onPrimary else ink).copy(alpha = handleAlpha)
-                    val r = k.rect
-                    val icon = k.k.icon
-                    if (icon != null) {
-                        val cr = CornerRadius(r.height / 2)
-                        drawRoundRect(fill, r.topLeft, r.size, cr)
-                        drawRoundRect(ink2.copy(alpha = handleAlpha), r.topLeft, r.size, cr, style = Stroke(hair))
-                        val ic = 12.dp.toPx()
-                        iconAt(limitPainters.getValue(icon), r.left + 5.dp.toPx() + ic / 2, r.center.y, ic, textColor)
-                        if (k.k.plus) {
-                            iconAt(plus, r.right - 12.dp.toPx(), r.center.y, 14.dp.toPx(), textColor)
-                        } else {
-                            textAt(tm, k.k.text, r.right - 5.dp.toPx(), r.center.y, knobText.copy(color = textColor), 1f, 0.5f)
-                        }
-                    } else {
-                        knob(
-                            tm, r, if (k.k.narrow) "" else k.k.text,
-                            knobText.copy(color = textColor),
-                            fill, ink2.copy(alpha = handleAlpha),
-                            hatchColor = if (k.k.hatched) ink2.copy(alpha = 0.45f * handleAlpha) else null,
-                        )
-                    }
+                    val up = state.lifted == k.name || state.isDragging(k.name)
+                    val fill = (if (up) cs.primary else cs.surfaceContainerHighest).copy(alpha = handleAlpha)
+                    val textColor = (if (up) cs.onPrimary else ink).copy(alpha = handleAlpha)
+                    // label: right edge at the knob, above or below the line
+                    val l = tm.measure(k.label + " " + k.value, labelText.copy(color = textColor))
+                    val w = l.size.width + 12.dp.toPx()
+                    val h = 17.dp.toPx()
+                    val lx = (k.center.x + 8.dp.toPx() - w).coerceAtLeast(g.left)
+                    val ly = if (k.labelAbove) k.center.y - 8.dp.toPx() - h else k.center.y + 8.dp.toPx()
+                    drawRoundRect(fill, Offset(lx, ly), Size(w, h), CornerRadius(h / 2))
+                    drawRoundRect(ink2.copy(alpha = handleAlpha), Offset(lx, ly), Size(w, h), CornerRadius(h / 2), style = Stroke(hair))
+                    drawText(l, topLeft = Offset(lx + 6.dp.toPx(), ly + (h - l.size.height) / 2))
+                    // knob; picked up (long press): larger, with a halo
+                    val r = if (up) 11.dp.toPx() else 7.dp.toPx()
+                    if (up) drawCircle(cs.primary.copy(alpha = 0.25f), 19.dp.toPx(), k.center)
+                    drawCircle(fill, r, k.center)
+                    drawCircle(ink.copy(alpha = handleAlpha), r, k.center, style = Stroke(1.5.dp.toPx()))
                 }
             }
-            ToggleTag(
-                "放宽温控",
-                on = state.raw("thermal_override") != 0,
-                enabled = enabled,
-                pendingLoad = state.pendingLoad("thermal_override"),
-                onToggle = { state.commit("thermal_override", if (state.raw("thermal_override") != 0) 0 else 1) },
-                modifier = Modifier.placeAt(g.left, g.chipTop).testTag("tag_thermal_override"),
-            )
             ParamPopover(state, "timeline")
         }
     }
+}
+
+/** "name  value  ·  note" on a chart's title row. */
+private fun DrawScope.titleRow(
+    tm: TextMeasurer,
+    top: Float,
+    name: String,
+    value: String,
+    note: String?,
+    ink: Color,
+    ink2: Color,
+) {
+    val text = buildAnnotatedString {
+        withStyle(SpanStyle(fontSize = 12.sp, color = ink2)) { append("$name  ") }
+        withStyle(SpanStyle(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = ink)) { append(value) }
+        if (note != null) withStyle(SpanStyle(fontSize = 12.sp, color = ink2)) { append("  ·  $note") }
+    }
+    val l = tm.measure(text)
+    drawText(l, topLeft = Offset(6.dp.toPx(), top + (18.dp.toPx() - l.size.height) / 2))
 }
 
 /** A data trace: the points of its line, and the min/max band of the dense columns. */

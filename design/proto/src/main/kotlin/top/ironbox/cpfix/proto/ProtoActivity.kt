@@ -22,7 +22,7 @@ class ProtoActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val session = loadSession(this)
+        val session = loadSession(this).copy(newestWallMs = System.currentTimeMillis())
         setContent {
             CpfixTheme {
                 val state = remember { PageState(session) }

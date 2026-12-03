@@ -28,6 +28,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import top.ironbox.cpfix.ui.CpfixPage
+import top.ironbox.cpfix.ui.NoRootMessage
+import top.ironbox.cpfix.ui.StatusMessage
 import top.ironbox.cpfix.ui.CpfixTheme
 import top.ironbox.cpfix.ui.PageState
 
@@ -58,17 +60,10 @@ class MainActivity : ComponentActivity() {
     private fun Screen() {
         val p = page
         when {
-            root == false -> Message("没有 root 权限：请在 KernelSU 管理器里授予本应用超级用户权限后重开。")
-            root == null -> Message("正在请求 root 权限…")
-            p == null -> Message("正在读取…")
+            root == false -> NoRootMessage()
+            root == null -> StatusMessage("正在请求 root 权限", "请在弹出的窗口里选择允许。", loading = true)
+            p == null -> StatusMessage("读取中", "正在读取充电状态…", loading = true)
             else -> CpfixPage(p)
-        }
-    }
-
-    @Composable
-    private fun Message(text: String) {
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
-            Text(text, Modifier.statusBarsPadding().padding(16.dp))
         }
     }
 
@@ -96,7 +91,7 @@ class MainActivity : ComponentActivity() {
 
     private fun apply(s: Session) {
         val p = page
-        if (p == null) page = PageState(s, ::write) else p.update(s)
+        if (p == null) page = PageState(s, onWrite = ::write) else p.update(s)
     }
 
     /** Sysfs and cpfix.conf, one write at a time and in the order the user made them (undo included). */

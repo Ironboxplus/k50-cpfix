@@ -70,4 +70,32 @@ class ParamsTest {
         assertEquals(null, fccCapWarning(0))
         assertEquals("fcc_cap_ma", cap.name)
     }
+
+    @Test
+    fun entryParamsSayWhenTheyTakeEffect() {
+        for (n in listOf("entry_high_soc", "entry_vbat_margin_mv")) {
+            val p = Params.byName.getValue(n)
+            assertEquals("下次开始快充时生效", p.timing)
+            assertTrue(p.effect.isNotBlank())
+        }
+        assertEquals(null, Params.byName.getValue("fast_ramp").timing)
+    }
+
+    @Test
+    fun theSettingsPageShowsEveryParameterOnceWithAnEffectLine() {
+        val grouped = Params.groups.flatMap { it.second }
+        assertEquals(Params.ui.map { it.name }.filter { it != "enable" }.sorted(), grouped.sorted())
+        assertEquals(grouped.size, grouped.toSet().size)
+        grouped.forEach { assertTrue("$it needs an effect line", Params.byName.getValue(it).effect.isNotBlank()) }
+        assertEquals(listOf("快充启动", "电流与温控", "电压与满电", "充电器与 PD"), Params.groups.map { it.first })
+    }
+
+    @Test
+    fun noDeveloperWordsInTheTexts() {
+        val bad = listOf("sysfs", "原厂", "寄存器", "DT")
+        Params.ui.forEach { p ->
+            val text = p.effect + (p.timing ?: "") + (p.zeroLabel ?: "") + shortLabel(p.name)
+            bad.forEach { assertTrue("${p.name}: $it", !text.contains(it)) }
+        }
+    }
 }

@@ -59,6 +59,8 @@ data class Session(
     val samples: List<Sample>,
     /** /sys/module/cpfix present: edits apply at once; otherwise they only go to cpfix.conf. */
     val moduleLoaded: Boolean = true,
+    /** Wall-clock time (ms since 1970) of the newest sample; null = unknown (times are then shown as "ago"). */
+    val newestWallMs: Long? = null,
 )
 
 /** Applied or observed patch point whose bytes are as expected. */

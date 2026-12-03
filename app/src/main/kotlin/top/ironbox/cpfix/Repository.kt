@@ -24,14 +24,18 @@ class Repository(private val clock: () -> Double = { SystemClock.elapsedRealtime
         const val KEEP_S = 1800.0
     }
 
-    private fun session() = Session(
-        version = version,
-        pdos = pdos,
-        params = params,
-        patches = patches,
-        samples = mergeSamples(history, live).ifEmpty { listOf(Sample(t = clock())) },
-        moduleLoaded = loaded,
-    )
+    private fun session(): Session {
+        val samples = mergeSamples(history, live).ifEmpty { listOf(Sample(t = clock())) }
+        return Session(
+            version = version,
+            pdos = pdos,
+            params = params,
+            patches = patches,
+            samples = samples,
+            moduleLoaded = loaded,
+            newestWallMs = System.currentTimeMillis() - ((clock() - samples.last().t) * 1000).toLong(),
+        )
+    }
 
     /** The page came to the foreground: read everything once, the history again. */
     suspend fun enter(): Session {

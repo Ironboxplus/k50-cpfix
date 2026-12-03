@@ -67,6 +67,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.VectorPainter
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
+import androidx.compose.ui.hapticfeedback.HapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
@@ -211,74 +213,53 @@ fun PageState.animated(name: String): Float {
 
 // ---------------------------------------------------------------- gestures
 
-enum class DragAxis { Vertical, Horizontal, Any }
+/** A handle under a finger: its name and the centre of its knob. */
+class KnobHit(val name: String, val center: Offset)
 
 /**
- * One gesture detector per drawing: a drag that starts on a handle along [axis] changes that
- * parameter (released = committed); a horizontal drag elsewhere scrubs (when [onScrub] is set); a
- * vertical drag elsewhere is left to the page scroll; a tap goes to [onTap].
+ * Handles on a chart. Only the knob itself reacts: a short touch on it is a tap ([onTap]), a long press picks
+ * it up ([onLift], with a vibration) and the following drag moves it ([onDrag] gets the knob position the finger
+ * stands for), the release ends it ([onDragEnd]). Touches that start elsewhere, and any movement before the long
+ * press, are not consumed at all: the page scrolls.
  */
-fun Modifier.paramGestures(
+fun Modifier.knobGestures(
     key: Any?,
-    axis: DragAxis,
-    hitTest: (Offset) -> String?,
+    haptic: HapticFeedback,
+    hitTest: (Offset) -> KnobHit?,
+    onLift: (String) -> Unit,
     onDrag: (String, Offset) -> Unit,
     onDragEnd: () -> Unit,
     onTap: (Offset) -> Unit,
-    onScrub: ((Float) -> Unit)? = null,
-    onScrubEnd: (() -> Unit)? = null,
 ): Modifier = pointerInput(key) {
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false)
-        val hit = hitTest(down.position)
-        var mode = 0
-        val start = awaitTouchSlopOrCancellation(down.id) { change, over ->
-            val vertical = abs(over.y) >= abs(over.x)
-            val grab = hit != null && when (axis) {
-                DragAxis.Vertical -> vertical
-                DragAxis.Horizontal -> !vertical
-                DragAxis.Any -> true
-            }
-            if (grab) {
-                mode = 1
-                change.consume()
-            } else if (!vertical && onScrub != null) {
-                mode = 2
-                change.consume()
+        val hit = hitTest(down.position) ?: return@awaitEachGesture
+        val slop = viewConfiguration.touchSlop
+        var tap = false
+        val ended = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+            while (true) {
+                val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: return@withTimeoutOrNull Unit
+                if (change.isConsumed) return@withTimeoutOrNull Unit
+                val moved = (change.position - down.position).getDistance() > slop
+                if (change.changedToUpIgnoreConsumed()) {
+                    tap = !moved
+                    return@withTimeoutOrNull Unit
+                }
+                if (moved) return@withTimeoutOrNull Unit
             }
         }
-        if (start == null) {
-            val up = currentEvent.changes.firstOrNull { it.id == down.id }
-            if (up != null && up.changedToUpIgnoreConsumed() && !up.isConsumed) onTap(down.position)
+        if (ended != null) {
+            if (tap) onTap(down.position)
             return@awaitEachGesture
         }
-        if (mode == 1 && hit != null) {
-            onDrag(hit, start.position)
-            drag(start.id) { c ->
-                onDrag(hit, c.position)
-                c.consume()
-            }
-            onDragEnd()
-        } else if (mode == 2 && onScrub != null) {
-            onScrub(start.position.x)
-            horizontalDrag(start.id) { c ->
-                onScrub(c.position.x)
-                c.consume()
-            }
-            onScrubEnd?.invoke()
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        onLift(hit.name)
+        val shift = hit.center - down.position
+        drag(down.id) { c ->
+            onDrag(hit.name, c.position + shift)
+            c.consume()
         }
-    }
-}
-
-/** Places the element with its anchor (ax, ay) at (x, y) px inside the parent box, kept inside it. */
-fun Modifier.placeAt(x: Float, y: Float, ax: Float = 0f, ay: Float = 0f): Modifier = layout { m, c ->
-    val p = m.measure(c.copy(minWidth = 0, minHeight = 0))
-    val w = c.maxWidth
-    val h = c.maxHeight
-    layout(w, h) {
-        val px = (x - ax * p.width).roundToInt().coerceIn(0, max(0, w - p.width))
-        val py = (y - ay * p.height).roundToInt().coerceIn(0, max(0, h - p.height))
-        p.place(px, py)
+        onDragEnd()
     }
 }
 
@@ -308,8 +289,8 @@ fun ParamPopover(state: PageState, area: String) {
     val cs = MaterialTheme.colorScheme
     val p = Params.byName.getValue(pop.name)
     val v = state.shown(pop.name)
-    val up = if (pop.name == "batt_temp_lo") min(stepUp(p, v), state.raw("batt_temp_hi") - Vendor.BAND_MIN_GAP) else stepUp(p, v)
-    val down = stepDown(p, v)
+    val up = state.stepUpValue(pop.name)
+    val down = state.stepDownValue(pop.name)
     val gap = with(LocalDensity.current) { 14.dp.roundToPx() }
     val margin = with(LocalDensity.current) { 8.dp.roundToPx() }
     val provider = remember(pop, gap, margin) {
@@ -333,6 +314,7 @@ fun ParamPopover(state: PageState, area: String) {
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(shortLabel(pop.name), style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+                p.timing?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = cs.tertiary) }
                 if (state.pendingLoad(pop.name)) PendingMark()
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = { state.commit(pop.name, down) }, enabled = down != v) {
@@ -350,51 +332,6 @@ fun ParamPopover(state: PageState, area: String) {
                 }
             }
         }
-    }
-}
-
-// ---------------------------------------------------------------- switch tag
-
-/** A switch that sits next to the element it changes. */
-@Composable
-fun ToggleTag(
-    text: String,
-    on: Boolean,
-    enabled: Boolean,
-    onToggle: () -> Unit,
-    modifier: Modifier = Modifier,
-    /** Saved in cpfix.conf only (module not loaded): takes effect at the next load. */
-    pendingLoad: Boolean = false,
-) {
-    val cs = MaterialTheme.colorScheme
-    val bg by animateColorAsState(if (on) cs.secondaryContainer else cs.surfaceContainerLowest, label = "tag")
-    Box(modifier.alpha(if (enabled) 1f else 0.38f)) {
-        Surface(
-            onClick = onToggle,
-            enabled = enabled,
-            shape = RoundedCornerShape(50),
-            color = bg,
-            border = BorderStroke(1.dp, if (on) cs.secondaryContainer else cs.outlineVariant),
-            modifier = Modifier.height(28.dp),
-        ) {
-            Row(Modifier.padding(start = 5.dp, end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    if (on) Icons.Filled.ToggleOn else Icons.Filled.ToggleOff,
-                    contentDescription = null,
-                    tint = if (on) cs.primary else cs.outline,
-                    modifier = Modifier.size(22.dp),
-                )
-                Spacer(Modifier.width(3.dp))
-                Text(
-                    text,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (on) cs.onSecondaryContainer else cs.onSurfaceVariant,
-                    maxLines = 1,
-                    softWrap = false,
-                )
-            }
-        }
-        if (pendingLoad) PendingMark(Modifier.align(Alignment.BottomCenter).offset(y = 11.dp))
     }
 }
 

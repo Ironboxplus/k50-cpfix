@@ -16,11 +16,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Power
+import androidx.compose.material.icons.filled.SyncProblem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -34,7 +38,10 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -60,25 +67,11 @@ class PdGeom(val width: Float, d: Density) {
     fun y(v: Float): Float = top + (V_MAX - v) / (V_MAX - V_MIN) * (bottom - top)
     fun vAt(py: Float): Float = V_MAX - (py - top) / (bottom - top) * (V_MAX - V_MIN)
 
-    /** The request bound tick (vbus + ibus x 0.35 ohm + headroom) and its knob at the right end. */
+    /** The request bound tick: vbus + ibus x 0.35 ohm + headroom (passive; edited in the settings). */
     fun boundTick(op: OperatingPoint, headroom: Float): Pair<Offset, Offset> {
         val cx = x(op.ibusMa / 1000f)
         val y = y(boundMv(op, headroom) / 1000f)
         return Offset(cx - dp(13), y) to Offset(cx + dp(13), y)
-    }
-
-    fun hit(s: PageState, p: Offset): String? {
-        if (!s.enabled) return null
-        val op = s.operatingPoint(s.shownIndex) ?: return null
-        val (a, b) = boundTick(op, s.eff("clamp_headroom_mv").toFloat())
-        if ((b - p).getDistance() < dp(18)) return "clamp_headroom_mv"
-        if (p.x in a.x - dp(4)..b.x && abs(p.y - a.y) < dp(10)) return "clamp_headroom_mv"
-        return null
-    }
-
-    fun headroomFor(s: PageState, py: Float): Int {
-        val op = s.operatingPoint(s.shownIndex) ?: return s.raw("clamp_headroom_mv")
-        return snapStep(vAt(py) * 1000f - op.vbusMv - op.ibusMa * Vendor.R_STOCK_MOHM / 1000f, 20)
     }
 
     companion object {
@@ -87,9 +80,6 @@ class PdGeom(val width: Float, d: Density) {
         const val V_MAX = 12.5f
     }
 }
-
-/** The source-limit switch sits in the free corner above the iso-power curve, with a leader to the request. */
-private const val SOURCE_CHIP_V = 10.7f
 
 class OperatingPoint(val idx: Int, val vbusMv: Int, val ibusMa: Int, val reqMv: Int, val reqMa: Int)
 
@@ -104,7 +94,24 @@ fun boundMv(op: OperatingPoint, headroom: Float): Float =
 
 @Composable
 fun PdLink(state: PageState, modifier: Modifier = Modifier) {
+    val id = LocalIdentity.current
+    val cs = MaterialTheme.colorScheme
     Column(modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("充电器给出的电压和电流", style = MaterialTheme.typography.titleSmall)
+            Spacer(Modifier.weight(1f))
+            Text(
+                buildAnnotatedString {
+                    withStyle(SpanStyle(color = id.charger)) { append("●") }
+                    append(" 实际  ")
+                    withStyle(SpanStyle(color = id.charger)) { append("○") }
+                    append(" 请求")
+                },
+                style = MaterialTheme.typography.labelMedium,
+                color = cs.onSurfaceVariant,
+            )
+        }
+        Spacer(Modifier.height(6.dp))
         VxIPlane(state)
         HealthRow(state)
     }
@@ -128,26 +135,7 @@ private fun VxIPlane(state: PageState) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val g = remember(constraints.maxWidth, density) { PdGeom(constraints.maxWidth.toFloat(), density) }
         Box(Modifier.fillMaxWidth().height(with(density) { g.height.toDp() })) {
-            Canvas(
-                Modifier
-                    .fillMaxSize()
-                    .testTag("vxi")
-                    .paramGestures(
-                        key = g,
-                        axis = DragAxis.Vertical,
-                        hitTest = { p -> g.hit(state, p) },
-                        onDrag = { name, p -> state.preview(name, g.headroomFor(state, p.y)) },
-                        onDragEnd = { state.endDrag() },
-                        onTap = { p ->
-                            if (g.hit(state, p) != null) {
-                                val o = state.operatingPoint(state.shownIndex)
-                                if (o != null) {
-                                    state.popover = Popover("clamp_headroom_mv", "vxi", g.boundTick(o, state.eff("clamp_headroom_mv").toFloat()).second)
-                                }
-                            }
-                        },
-                    ),
-            ) {
+            Canvas(Modifier.fillMaxSize().testTag("vxi")) {
                 val hair = 1.dp.toPx()
                 val ink = cs.onSurface
                 val ink2 = cs.onSurfaceVariant
@@ -197,7 +185,6 @@ private fun VxIPlane(state: PageState) {
                 if (op != null) {
                     val act = Offset(g.x(op.ibusMa / 1000f), g.y(op.vbusMv / 1000f))
                     val req = Offset(g.x(op.reqMa / 1000f), g.y(op.reqMv / 1000f))
-                    val leaderEnd = Offset(g.x(2.35f), g.y(SOURCE_CHIP_V))
                     val ring = Stroke(1.2.dp.toPx(), pathEffect = dashed(2.dp.toPx(), 2.dp.toPx()))
                     if (pumps) {
                         val trail = (op.idx downTo state.tuneStart.coerceAtLeast(0))
@@ -209,8 +196,6 @@ private fun VxIPlane(state: PageState) {
                             drawCircle(id.charger.copy(alpha = 0.6f - k * 0.02f), 2.5.dp.toPx(), c)
                         }
                         drawLine(ink2.copy(alpha = 0.6f), act, req, hair, pathEffect = dashed(3.dp.toPx(), 3.dp.toPx()))
-                        // leader to the switch that decides the request current
-                        drawLine(ink2, req, leaderEnd, hair, pathEffect = dashed(2.dp.toPx(), 2.dp.toPx()))
                         drawCircle(cs.surfaceContainerLow, 6.dp.toPx(), req)
                         drawCircle(id.charger, 6.dp.toPx(), req, style = Stroke(2.dp.toPx()))
                         drawCircle(cs.surfaceContainerLow, 7.5.dp.toPx(), act)
@@ -218,7 +203,6 @@ private fun VxIPlane(state: PageState) {
                     } else {
                         val ghost = ink2.copy(alpha = 0.5f)
                         drawLine(ink2.copy(alpha = 0.25f), act, req, hair, pathEffect = dashed(3.dp.toPx(), 3.dp.toPx()))
-                        drawLine(ink2.copy(alpha = 0.3f), req, leaderEnd, hair, pathEffect = dashed(2.dp.toPx(), 2.dp.toPx()))
                         drawCircle(cs.surfaceContainerLow, 6.dp.toPx(), req)
                         drawCircle(ghost, 6.dp.toPx(), req, style = ring)
                         drawCircle(cs.surfaceContainerLow, 6.dp.toPx(), act)
@@ -226,17 +210,16 @@ private fun VxIPlane(state: PageState) {
                         drawCircle(ghost, 6.dp.toPx(), act, style = ring)
                     }
 
-                    // request bound: the short tick above the actual point is clamp_headroom_mv (ghosted while the
-                    // pumps are off; still draggable, it applies to the next pump phase)
+                    // request bound: the short tick above the actual point is clamp_headroom_mv (passive; ghosted while
+                    // the pumps are off)
                     val (a, b) = g.boundTick(op, headroom)
-                    val dragging = state.isDragging("clamp_headroom_mv")
-                    val live = pumps || dragging
-                    val handleAlpha = if (!enabled) 0.38f else if (live) 1f else 0.4f
+                    val handleAlpha = if (!enabled) 0.38f else if (pumps) 1f else 0.4f
                     val c = ink.copy(alpha = handleAlpha)
-                    drawLine(c, a, b, if (live) 2.dp.toPx() else 1.5.dp.toPx(), pathEffect = if (live) null else dashed(3.dp.toPx(), 2.dp.toPx()))
-                    drawCircle((if (dragging) cs.primary else if (live) cs.surfaceContainerHighest else cs.surfaceContainerLow).copy(alpha = if (live) handleAlpha else 1f), 6.dp.toPx(), b)
-                    drawCircle(c, 6.dp.toPx(), b, style = if (live) Stroke(1.5.dp.toPx()) else ring)
-                    textAt(tm, "+" + f2(headroom / 1000f) + " V", a.x - 4.dp.toPx(), a.y, small.copy(color = if (live) ink else ink2.copy(alpha = 0.6f)), 1f, 0.5f)
+                    drawLine(c, a, b, if (pumps) 2.dp.toPx() else 1.5.dp.toPx(), pathEffect = if (pumps) null else dashed(3.dp.toPx(), 2.dp.toPx()))
+                    val l = tm.measure("请求上限 +" + f2(headroom / 1000f) + " V", small.copy(color = if (pumps) ink else ink2.copy(alpha = 0.6f)))
+                    val onLeft = a.x - 4.dp.toPx() - l.size.width >= g.left
+                    val lx = if (onLeft) a.x - 4.dp.toPx() - l.size.width else b.x + 4.dp.toPx()
+                    drawText(l, topLeft = Offset(lx, a.y - l.size.height / 2f))
                 }
                 if (!pumps) {
                     // pumps off: the live point is on the 5 V fixed contract (buck path); only its bus voltage is measured
@@ -261,153 +244,77 @@ private fun VxIPlane(state: PageState) {
                 }
             }
 
-            // switches placed next to what they change
-            if (op != null) {
-                ToggleTag(
-                    "跟随实际电流",
-                    on = state.raw("source_limit") != 0,
-                    enabled = enabled,
-                    pendingLoad = state.pendingLoad("source_limit"),
-                    onToggle = { state.commit("source_limit", 1 - state.raw("source_limit")) },
-                    modifier = Modifier.placeAt(g.right, g.y(SOURCE_CHIP_V), ax = 1f, ay = 0.5f).testTag("tag_source_limit"),
-                )
-                val trailMinX = g.x(op.ibusMa / 1000f) - g.dp(14)
-                ToggleTag(
-                    "快速升压",
-                    on = state.raw("fast_ramp") != 0,
-                    enabled = enabled,
-                    pendingLoad = state.pendingLoad("fast_ramp"),
-                    onToggle = { state.commit("fast_ramp", 1 - state.raw("fast_ramp")) },
-                    modifier = Modifier.placeAt(trailMinX, g.y(op.vbusMv / 1000f) + g.dp(12), ax = 1f).testTag("tag_fast_ramp"),
-                )
-            }
-            ToggleTag(
-                "任意 PPS 开 FFC",
-                on = state.raw("ffc_any_pps") != 0,
-                enabled = enabled,
-                pendingLoad = state.pendingLoad("ffc_any_pps"),
-                onToggle = { state.commit("ffc_any_pps", 1 - state.raw("ffc_any_pps")) },
-                modifier = Modifier.placeAt(g.x(3.0f) - g.dp(4), g.y(4.15f), ax = 1f, ay = 0.5f).testTag("tag_ffc_any_pps"),
-            )
-            ParamPopover(state, "vxi")
         }
     }
 }
 
-/** Charger ── soft-reset budget ── fast receive ── drop-out recovery ── phone, on one line. */
+/** Charger ── soft resets of the last 2 minutes ── hard resets ── phone: passive, the settings hold the switches. */
 @Composable
 private fun HealthRow(state: PageState) {
     val id = LocalIdentity.current
     val cs = MaterialTheme.colorScheme
     val s = state.view[state.shownIndex]
     val hardResets = s.status["pdRecovery"]?.get("hard_resets")?.toIntOrNull() ?: 0
-    val enabled = state.enabled
+    val used = s.status["softreset"]?.get("in_window")?.toIntOrNull() ?: 0
+    val limit = state.eff("sreset_limit")
     val lineColor = cs.outlineVariant
     Row(
         Modifier
             .fillMaxWidth()
-            .height(56.dp)
+            .height(60.dp)
             .drawBehind {
-                drawLine(lineColor, Offset(12.dp.toPx(), size.height / 2 + 6.dp.toPx()), Offset(size.width - 12.dp.toPx(), size.height / 2 + 6.dp.toPx()), 2.dp.toPx())
-            }
-            .padding(top = 12.dp),
+                drawLine(lineColor, Offset(12.dp.toPx(), size.height / 2), Offset(size.width - 12.dp.toPx(), size.height / 2), 2.dp.toPx())
+            },
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(26.dp).background(cs.surfaceContainerLow, CircleShape), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(28.dp).background(cs.surfaceContainerLow, CircleShape), contentAlignment = Alignment.Center) {
             Icon(Icons.Filled.Power, contentDescription = "充电器", tint = id.charger, modifier = Modifier.size(20.dp))
         }
-        Spacer(Modifier.width(4.dp))
-        SoftResetDots(state)
-        Spacer(Modifier.weight(1f))
-        ToggleTag(
-            "快速接收",
-            on = state.raw("tcpc_rx_fast") != 0,
-            enabled = enabled,
-            pendingLoad = state.pendingLoad("tcpc_rx_fast"),
-            onToggle = { state.commit("tcpc_rx_fast", 1 - state.raw("tcpc_rx_fast")) },
-            modifier = Modifier.testTag("tag_tcpc_rx_fast"),
-        )
         Spacer(Modifier.width(6.dp))
-        ToggleTag(
-            "掉线恢复",
-            on = state.raw("pd_recovery") != 0,
-            enabled = enabled,
-            pendingLoad = state.pendingLoad("pd_recovery"),
-            onToggle = { state.commit("pd_recovery", 1 - state.raw("pd_recovery")) },
-            modifier = Modifier.testTag("tag_pd_recovery"),
-        )
-        if (hardResets > 0) {
-            // hard resets seen so far: on the link line next to the switch, clear of its label
-            Spacer(Modifier.width(4.dp))
-            CountBadge("$hardResets", Modifier.testTag("hard_resets"))
-            Spacer(Modifier.width(4.dp))
-        } else {
-            Spacer(Modifier.width(8.dp))
+        SoftResetDots(used, limit)
+        Spacer(Modifier.weight(1f))
+        Surface(shape = RoundedCornerShape(50), color = cs.surfaceContainerLow, modifier = Modifier.testTag("hard_resets")) {
+            Row(Modifier.padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (hardResets > 0) {
+                    Icon(Icons.Filled.SyncProblem, contentDescription = null, tint = id.critical, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(4.dp))
+                }
+                Text(
+                    "硬复位 $hardResets 次",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (hardResets > 0) cs.onSurface else cs.onSurfaceVariant,
+                )
+            }
         }
-        Box(Modifier.size(26.dp).background(cs.surfaceContainerLow, CircleShape), contentAlignment = Alignment.Center) {
+        Spacer(Modifier.width(6.dp))
+        Box(Modifier.size(28.dp).background(cs.surfaceContainerLow, CircleShape), contentAlignment = Alignment.Center) {
             Icon(Icons.Filled.PhoneAndroid, contentDescription = "手机", tint = cs.onSurfaceVariant, modifier = Modifier.size(20.dp))
         }
     }
 }
 
-/** sreset_limit as a row of dots (used ones filled); drag the end handle to change it, to the start = stock. */
+/** Soft resets of the last 2 minutes as dots (used ones filled) against the tolerated number; passive. */
 @Composable
-private fun SoftResetDots(state: PageState) {
+private fun SoftResetDots(used: Int, limit: Int) {
     val cs = MaterialTheme.colorScheme
-    val tm = rememberTextMeasurer()
-    val density = LocalDensity.current
-    val limit = state.raw("sreset_limit")
-    val shownLimit = state.eff("sreset_limit")
-    val used = state.view[state.shownIndex].status["softreset"]?.get("in_window")?.toIntOrNull() ?: 0
-    val spacing = with(density) { 9.dp.toPx() }
-    val x0 = with(density) { 6.dp.toPx() }
-    fun handleX(n: Int): Float = if (n == 0) x0 else x0 + (n - 1) * spacing + with(density) { 9.dp.toPx() }
-    fun limitAt(px: Float): Int {
-        val k = ((px - x0) / spacing).roundToInt() + 1
-        return if (k < 2) 0 else k.coerceAtMost(10)
-    }
-    Box(Modifier.width(100.dp).height(44.dp)) {
-        Canvas(
-            Modifier
-                .fillMaxSize()
-                .testTag("sreset")
-                .paramGestures(
-                    key = spacing,
-                    axis = DragAxis.Horizontal,
-                    hitTest = { if (state.enabled) "sreset_limit" else null },
-                    onDrag = { name, p -> state.preview(name, limitAt(p.x)) },
-                    onDragEnd = { state.endDrag() },
-                    onTap = {
-                        if (state.enabled) {
-                            state.popover = Popover("sreset_limit", "sreset", Offset(handleX(state.raw("sreset_limit")), with(density) { 22.dp.toPx() }))
-                        }
-                    },
-                ),
-        ) {
-            val ink = cs.onSurface
-            val ink2 = cs.onSurfaceVariant
-            val cy = size.height / 2 + 6.dp.toPx()
-            textAt(tm, "软复位", x0 - 2.dp.toPx(), cy - 9.dp.toPx(), TextStyle(fontSize = 9.sp, color = ink2), 0f, 1f)
-            val a = if (state.enabled) 1f else 0.38f
-            if (shownLimit == 0) {
-                textAt(tm, "原厂", x0 + 12.dp.toPx(), cy, TextStyle(fontSize = 11.sp, color = ink.copy(alpha = a)), 0f, 0.5f)
-            } else {
-                for (k in 0 until shownLimit) {
-                    val c = Offset(x0 + k * spacing, cy)
-                    drawCircle(cs.surfaceContainerLow, 4.5.dp.toPx(), c)
-                    if (k < used) drawCircle(ink.copy(alpha = a), 3.5.dp.toPx(), c)
-                    else drawCircle(ink.copy(alpha = a), 3.dp.toPx(), c, style = Stroke(1.2.dp.toPx()))
+    val ink = cs.onSurface
+    Column(
+        Modifier.background(cs.surfaceContainerLow, RoundedCornerShape(12.dp)).padding(horizontal = 8.dp, vertical = 4.dp).testTag("sreset"),
+    ) {
+        Text(
+            if (limit == 0) "近 2 分钟软复位 $used 次" else "近 2 分钟软复位 $used / $limit",
+            style = MaterialTheme.typography.labelSmall,
+            color = cs.onSurfaceVariant,
+        )
+        if (limit > 0) {
+            Canvas(Modifier.width((limit * 9 + 2).dp).height(12.dp)) {
+                val cy = size.height / 2
+                for (k in 0 until limit) {
+                    val c = Offset(4.5.dp.toPx() + k * 9.dp.toPx(), cy)
+                    if (k < used) drawCircle(ink, 3.5.dp.toPx(), c)
+                    else drawCircle(ink, 3.dp.toPx(), c, style = Stroke(1.2.dp.toPx()))
                 }
             }
-            val hx = handleX(if (state.enabled) limit else shownLimit)
-            val dragging = state.isDragging("sreset_limit")
-            drawRoundRect(
-                (if (dragging) cs.primary else ink2).copy(alpha = a),
-                Offset(hx - 2.dp.toPx(), cy - 8.dp.toPx()),
-                Size(4.dp.toPx(), 16.dp.toPx()),
-                CornerRadius(2.dp.toPx()),
-            )
         }
-        ParamPopover(state, "sreset")
     }
 }

@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
+import top.ironbox.cpfix.EventChip
 import top.ironbox.cpfix.Limit
 import top.ironbox.cpfix.LimitSpan
 import top.ironbox.cpfix.Params
@@ -17,8 +18,15 @@ import top.ironbox.cpfix.STOCK
 import top.ironbox.cpfix.Sample
 import top.ironbox.cpfix.Session
 import top.ironbox.cpfix.Vendor
+import top.ironbox.cpfix.chipEvents
 import top.ironbox.cpfix.forwardFill
 import top.ironbox.cpfix.ok
+import top.ironbox.cpfix.stepDown
+import top.ironbox.cpfix.stepUp
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import kotlin.math.abs
 
 class Change(val id: Long, val name: String, val old: Int, val new: Int)
 
@@ -34,7 +42,11 @@ const val WINDOW_MIN_S = 120.0
  * replaced as new data arrives; every change of a parameter goes through [onWrite] (the app writes
  * sysfs and cpfix.conf; the design harness writes nothing).
  */
-class PageState(initial: Session, private val onWrite: (String, Int) -> Unit = { _, _ -> }) {
+class PageState(
+    initial: Session,
+    private val zone: ZoneId = ZoneId.systemDefault(),
+    private val onWrite: (String, Int) -> Unit = { _, _ -> },
+) {
     var session: Session by mutableStateOf(initial)
         private set
 
@@ -56,12 +68,21 @@ class PageState(initial: Session, private val onWrite: (String, Int) -> Unit = {
     val tuneStart: Int get() = rules.tuneStart
     val recordedExitT: Double? get() = rules.recordedExitT
 
-    /** Left edge of the time axis (the right edge is the newest sample). */
+    /**
+     * Right edge of the time axis: the newest sample while live; while looking back the moment the look
+     * started (the window is frozen, samples keep arriving behind it).
+     */
+    val winEnd: Double get() = frozenEnd ?: tEnd
+
+    /** Left edge of the time axis. */
     val winStart: Double
-        get() = tEnd - (tEnd - (samples.firstOrNull()?.t ?: tEnd)).coerceIn(WINDOW_MIN_S, WINDOW_MAX_S)
+        get() = winEnd - (winEnd - (samples.firstOrNull()?.t ?: winEnd)).coerceIn(WINDOW_MIN_S, WINDOW_MAX_S)
 
     /** First sample the chart needs: the last one at or before the left edge, so lines enter from the side. */
     val firstVisible: Int get() = rules.indexAt(winStart)
+
+    /** One past the last sample inside the window. */
+    val visibleEnd: Int get() = if (frozenEnd == null) n else rules.indexAt(winEnd) + 1
 
     val patchGroups: List<Pair<String, List<PatchLine>>>
         get() = session.patches.groupBy { it.target.substringBefore(':') }.toList()
@@ -89,9 +110,21 @@ class PageState(initial: Session, private val onWrite: (String, Int) -> Unit = {
     private val history = mutableStateListOf<Change>()
     private var nextId = 1L
 
-    /** Replay time (s); null = now (the newest sample). */
+    /**
+     * Looking back: the moment shown (s). Null = live, the newest sample; then the window slides with the data.
+     * Data updates never change it.
+     */
     var cursor: Double? by mutableStateOf(null)
+        private set
+    private var frozenEnd: Double? by mutableStateOf(null)
+
+    /** The event the look was started from (event chip), for the banner. */
+    var lookEvent: EventChip? by mutableStateOf(null)
+        private set
     var scrubbing: Boolean by mutableStateOf(false)
+
+    /** Handle that was picked up by a long press (lifted look), until released. */
+    var lifted: String? by mutableStateOf(null)
     var popover: Popover? by mutableStateOf(null)
     var sheet: Boolean by mutableStateOf(false)
 
@@ -115,8 +148,71 @@ class PageState(initial: Session, private val onWrite: (String, Int) -> Unit = {
             }
         }
         if (s.moduleLoaded) pending.clear()
-        cursor?.let { if (it < winStart) cursor = null }
     }
+
+    // ---- looking back
+
+    /** Look at [time] (clamped to the window). Entering freezes the window at the newest sample. */
+    fun lookAt(time: Double, event: EventChip? = null) {
+        if (frozenEnd == null) frozenEnd = tEnd
+        cursor = time.coerceIn(winStart, winEnd)
+        lookEvent = event
+    }
+
+    fun lookAt(event: EventChip) = lookAt(event.t, event)
+
+    /** Back to live: cursor off, window follows the data again. */
+    fun goLive() {
+        cursor = null
+        frozenEnd = null
+        lookEvent = null
+    }
+
+    /** Time slider position 0..1 over the window; the right end is live. */
+    fun slideTo(f: Float) {
+        if (f >= LIVE_SNAP) {
+            goLive()
+        } else {
+            lookAt(winStart + f.coerceAtLeast(0f) * (winEnd - winStart))
+        }
+    }
+
+    val sliderPos: Float
+        get() = cursor?.let { ((it - winStart) / (winEnd - winStart)).toFloat().coerceIn(0f, LIVE_SNAP - 0.01f) } ?: 1f
+
+    /** Seconds between the viewed moment and now (the newest sample). */
+    val agoS: Double get() = cursor?.let { tEnd - it } ?: 0.0
+
+    /** Events in the window, newest first. */
+    fun chips(): List<EventChip> =
+        chipEvents(rules, relaxStates(), fvTarget(), predictedExit(), eff("fcc_cap_ma"), winStart, winEnd)
+
+    /** Clock text "03:42" of time [t] when the wall clock of the data is known, else "2:10 前". */
+    fun clockText(t: Double): String {
+        val wall = session.newestWallMs ?: return agoText(tEnd - t)
+        return CLOCK.withZone(zone).format(Instant.ofEpochMilli(wall - ((tEnd - t) * 1000).toLong()))
+    }
+
+    /** Latest value of [f] at or shortly before sample [i] (slow readings are not in every record). */
+    fun <T : Any> recent(i: Int, back: Int = 5, f: (Sample) -> T?): T? {
+        var k = i.coerceIn(0, (n - 1).coerceAtLeast(0))
+        val stop = (k - back).coerceAtLeast(0)
+        while (k >= stop) {
+            samples.getOrNull(k)?.let(f)?.let { return it }
+            k--
+        }
+        return null
+    }
+
+    // ---- steps (settings rows and the knob popover)
+
+    fun stepUpValue(name: String): Int {
+        val p = Params.byName.getValue(name)
+        val v = shown(name)
+        return if (name == "batt_temp_lo") minOf(stepUp(p, v), raw("batt_temp_hi") - Vendor.BAND_MIN_GAP) else stepUp(p, v)
+    }
+
+    fun stepDownValue(name: String): Int = stepDown(Params.byName.getValue(name), shown(name))
 
     fun raw(name: String): Int {
         val d = drag
@@ -141,8 +237,17 @@ class PageState(initial: Session, private val onWrite: (String, Int) -> Unit = {
         drag = name to Params.byName.getValue(name).clamp(v)
     }
 
+    /** Release of a dragged handle: committed unless it moved less than one step from where it started. */
     fun endDrag() {
-        val d = drag ?: return
+        val d = drag
+        lifted = null
+        if (d == null) return
+        val p = Params.byName.getValue(d.first)
+        val start = committed.getValue(d.first)
+        if (abs(d.second - start) < p.step) {
+            drag = null
+            return
+        }
         commit(d.first, d.second)
     }
 
@@ -209,5 +314,9 @@ class PageState(initial: Session, private val onWrite: (String, Int) -> Unit = {
 
     companion object {
         const val PARAM_SETTLE_MS = 5000L
+
+        /** A slider position from here on is "now". */
+        const val LIVE_SNAP = 0.985f
+        private val CLOCK = DateTimeFormatter.ofPattern("HH:mm")
     }
 }

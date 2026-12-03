@@ -68,7 +68,7 @@ class PathGeom(val width: Float, d: Density) {
     private val density = d.density
     fun dp(v: Number): Float = v.toFloat() * density
 
-    val height = dp(216)
+    val height = dp(228)
     val cy = dp(112)
     val c1 = Offset(dp(52), cy)
     val r1 = dp(44)
@@ -105,23 +105,7 @@ class PathGeom(val width: Float, d: Density) {
         return Offset(c2.x + r * cos(a).toFloat(), c2.y + r * sin(a).toFloat())
     }
 
-    fun socAt(p: Offset): Float {
-        val deg = Math.toDegrees(atan2((p.y - c2.y).toDouble(), (p.x - c2.x).toDouble())).toFloat()
-        var rel = deg - 135f
-        while (rel < 0f) rel += 360f
-        if (rel > 270f) rel = if (rel > 315f) 0f else 270f
-        return rel / 270f * 100f
-    }
-
-    fun tickKnob(soc: Float): Offset = onRing(soc, ringR + dp(12))
-
     fun limitX(phoneSide: Boolean): Float = if (phoneSide) xB + dp(10) else xA - dp(10)
-
-    fun hit(s: PageState, p: Offset): String? {
-        if (!s.enabled) return null
-        if ((tickKnob(s.highSoc().toFloat()) - p).getDistance() < dp(18)) return "entry_high_soc"
-        return null
-    }
 }
 
 @Composable
@@ -144,6 +128,9 @@ fun PowerPath(state: PageState, modifier: Modifier = Modifier) {
     val sW = (s.cpsVbusMv ?: 0) * sI / 1e6f
     val battW = (s.vbatMv ?: 0) * (s.ibatMa ?: 0) / 1e6f
     val soc = s.soc ?: 0
+    val ibat = state.recent(i) { it.ibatMa }
+    val vbat = state.recent(i) { it.vbatMv }
+    val temp = state.recent(i) { it.tempDc }
     val relax = state.relaxStates()
     val limit = state.limitAt(i, relax, state.fvTarget(), state.predictedExit())
     val highSoc = state.animated("entry_high_soc").let { if (it < 1f) Vendor.DT_HIGH_SOC.toFloat() else it }
@@ -194,25 +181,7 @@ fun PowerPath(state: PageState, modifier: Modifier = Modifier) {
             if (flowing) {
                 FlowDots(phase, widths, laneI, measures, dotColors = arrayOf(Color.White.copy(alpha = 0.9f), Color.White.copy(alpha = 0.9f), cs.surface))
             }
-            Canvas(
-                Modifier
-                    .fillMaxSize()
-                    .testTag("path_canvas")
-                    .paramGestures(
-                        key = g,
-                        axis = DragAxis.Any,
-                        hitTest = { p -> g.hit(state, p) },
-                        onDrag = { name, p -> state.preview(name, g.socAt(p).roundToInt().coerceIn(50, 95)) },
-                        onDragEnd = { state.endDrag() },
-                        onTap = { p ->
-                            if (g.hit(state, p) != null) {
-                                state.popover = Popover("entry_high_soc", "path", g.tickKnob(state.highSoc().toFloat()))
-                            } else if ((p - g.c1).getDistance() < g.r1 && state.enabled) {
-                                state.popover = Popover("hvchg_icl_ma", "path", Offset(g.c1.x, g.c1.y - g.r1))
-                            }
-                        },
-                    ),
-            ) {
+            Canvas(Modifier.fillMaxSize().testTag("path_canvas")) {
                 val ink = cs.onSurface
                 val ink2 = cs.onSurfaceVariant
                 val idle = cs.outlineVariant
@@ -260,6 +229,13 @@ fun PowerPath(state: PageState, modifier: Modifier = Modifier) {
                 }
                 val cl = tm.measure(chargerText)
                 drawText(cl, topLeft = Offset(g.c1.x - cl.size.width / 2, g.c1.y + 4.dp.toPx() - cl.size.height / 2))
+                // below the node: input voltage and total current (the buck path has no current reading)
+                val numStyle = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium, color = ink)
+                val chargerNums = if (pumps) "${f1((s.cpmVbusMv ?: 0) / 1000f)} V · ${f2((mI + sI) / 1000f)} A" else null
+                if (chargerNums != null) {
+                    val nl = tm.measure(chargerNums, numStyle)
+                    drawText(nl, topLeft = Offset((g.c1.x - nl.size.width / 2).coerceAtLeast(2.dp.toPx()), g.c1.y + g.r1 + 8.dp.toPx()))
+                }
 
                 // battery node: SOC gauge, battery power, pump entry threshold tick
                 val arcTopLeft = Offset(g.c2.x - g.ringR, g.c2.y - g.ringR)
@@ -279,17 +255,23 @@ fun PowerPath(state: PageState, modifier: Modifier = Modifier) {
                 val bl = tm.measure(battText)
                 drawText(bl, topLeft = Offset(g.c2.x - bl.size.width / 2, g.c2.y + 3.dp.toPx() - bl.size.height / 2))
                 textAt(tm, "$soc %", g.c2.x, g.c2.y + g.ringR - 2.dp.toPx(), TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium, color = ink), 0.5f, 0.5f)
-                val handleAlpha = if (state.enabled) 1f else 0.38f
+                // the pump entry line on the ring: a passive tick (the level is set in the settings)
                 val t0 = g.onRing(highSoc, g.ringR - g.ringW / 2 - 2.dp.toPx())
                 val t1 = g.onRing(highSoc, g.ringR + g.ringW / 2 + 4.dp.toPx())
-                drawLine(ink.copy(alpha = handleAlpha), t0, t1, 2.dp.toPx())
-                val kn = g.tickKnob(highSoc)
-                val dragging = state.isDragging("entry_high_soc")
-                drawCircle((if (dragging) cs.primary else cs.surfaceContainerHighest).copy(alpha = handleAlpha), 6.dp.toPx(), kn)
-                drawCircle(ink.copy(alpha = handleAlpha), 6.dp.toPx(), kn, style = Stroke(1.5.dp.toPx()))
-                val tl = tm.measure("${highSoc.roundToInt()}", TextStyle(fontSize = 10.sp, color = ink2))
-                val lx = (kn.x - tl.size.width / 2f).coerceAtMost(size.width - tl.size.width - 1f)
-                drawText(tl, topLeft = Offset(lx, kn.y + 7.dp.toPx()))
+                drawLine(ink, t0, t1, 2.dp.toPx())
+                val tl = tm.measure("进泵 ${highSoc.roundToInt()} %", TextStyle(fontSize = 10.sp, color = ink2))
+                val tp = g.onRing(highSoc, g.ringR + g.ringW / 2 + 6.dp.toPx())
+                drawText(tl, topLeft = Offset((tp.x - tl.size.width / 2f).coerceIn(0f, size.width - tl.size.width), tp.y + 1.dp.toPx()))
+                // below the node: battery current (signed), voltage and temperature, always as numbers
+                val nums = tm.measure(
+                    currentText(ibat ?: 0),
+                    TextStyle(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = ink),
+                )
+                val ny = g.c2.y + g.ringR + 18.dp.toPx()
+                drawText(nums, topLeft = Offset((g.c2.x - nums.size.width / 2).coerceAtMost(size.width - nums.size.width - 2.dp.toPx()), ny))
+                val vt = (vbat?.let { f2(it / 1000f) + " V" } ?: "—") + " · " + (temp?.let { f1(it / 10f) + " °C" } ?: "—")
+                val vl = tm.measure(vt, TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium, color = ink))
+                drawText(vl, topLeft = Offset((g.c2.x - vl.size.width / 2).coerceAtMost(size.width - vl.size.width - 2.dp.toPx()), ny + nums.size.height + 1.dp.toPx()))
 
                 // limit clamp on the pump pair, at the end of the path where it acts
                 if (limit != null) {
@@ -306,21 +288,6 @@ fun PowerPath(state: PageState, modifier: Modifier = Modifier) {
                     drawLine(fill, Offset(x, r.bottom), Offset(x, top), 2.dp.toPx())
                 }
             }
-            state.cursor?.let { cur ->
-                Surface(
-                    onClick = { state.cursor = null },
-                    shape = RoundedCornerShape(50),
-                    color = cs.inverseSurface,
-                    modifier = Modifier.align(Alignment.TopStart).padding(start = 4.dp, top = 2.dp).testTag("replay_chip"),
-                ) {
-                    Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Filled.History, contentDescription = "回到现在", tint = cs.inverseOnSurface, modifier = Modifier.size(14.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(agoText(state.tEnd - cur), style = MaterialTheme.typography.labelMedium, color = cs.inverseOnSurface)
-                    }
-                }
-            }
-            ParamPopover(state, "path")
         }
     }
 }
