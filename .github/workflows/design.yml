@@ -1,0 +1,55 @@
+name: design
+
+# UI prototype (design/proto): screenshots rendered by Roborazzi + a debug APK. Not part of a release.
+on:
+  push:
+    branches: [ui-redesign]
+    paths:
+      - "design/**"
+      - "app/src/main/kotlin/top/ironbox/cpfix/Params.kt"
+      - "app/src/main/kotlin/top/ironbox/cpfix/Parse.kt"
+      - "app/src/main/kotlin/top/ironbox/cpfix/Paths.kt"
+      - ".github/workflows/design.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  proto:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: design/proto
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Screenshots and debug APK
+        run: ./gradlew --no-daemon testDebugUnitTest assembleDebug -Proborazzi.test.record=true
+      - name: List screenshots
+        if: always()
+        run: ls -la build/outputs/roborazzi || true
+      - uses: actions/upload-artifact@v7
+        with:
+          name: proto-screens
+          path: design/proto/build/outputs/roborazzi/
+          retention-days: 2
+      - uses: actions/upload-artifact@v7
+        with:
+          name: proto-apk
+          path: design/proto/build/outputs/apk/debug/*.apk
+          retention-days: 2
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: proto-test-reports
+          path: design/proto/build/reports/tests/
+          retention-days: 2
