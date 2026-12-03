@@ -56,7 +56,7 @@ class ScreenshotTest {
 
     private fun dragTimelineKnob(state: ProtoState, name: String, target: (TimelineGeom) -> Float) {
         compose.onNodeWithTag("timeline").performTouchInput {
-            val g = TimelineGeom(width.toFloat(), this)
+            val g = TimelineGeom.of(width.toFloat(), this, state)
             val start = g.knobs(state).first { it.k.name == name }.rect.center
             val end = Offset(start.x, target(g))
             // past the touch slop first, so short moves (10 mV is ~3 dp) still start a drag
@@ -71,6 +71,7 @@ class ScreenshotTest {
 
     private fun scrubTo(time: Double) {
         compose.onNodeWithTag("timeline").performTouchInput {
+            // x and the chart rows do not depend on the value ranges
             val g = TimelineGeom(width.toFloat(), this)
             val y = g.vBottom - g.dp(8)
             val x = g.x(time)
@@ -149,7 +150,7 @@ class ScreenshotTest {
     fun handle_popover() {
         val state = show(fullPage = false)
         compose.onNodeWithTag("timeline").performTouchInput {
-            val g = TimelineGeom(width.toFloat(), this)
+            val g = TimelineGeom.of(width.toFloat(), this, state)
             click(g.knobs(state).first { it.k.name == "batt_temp_hi" }.rect.center)
         }
         compose.waitForIdle()

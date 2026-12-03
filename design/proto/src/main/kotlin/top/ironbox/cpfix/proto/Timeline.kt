@@ -38,11 +38,40 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+/** Value ranges of the three charts; they always contain the recorded data, so nothing is clipped. */
+data class Ranges(
+    val cMin: Float = -1000f,
+    val cMax: Float = 4000f,
+    val vMin: Float = 4150f,
+    val vMax: Float = 4470f,
+    val tMin: Float = 300f,
+    val tMax: Float = 460f,
+) {
+    companion object {
+        fun of(s: ProtoState): Ranges {
+            val i = s.samples.mapNotNull { it.ibatMa }
+            val v = s.samples.mapNotNull { it.vbatMv }
+            val t = s.samples.mapNotNull { it.tempDc }
+            return Ranges(
+                cMin = min(-500f, floor(((i.minOrNull() ?: 0) - 50) / 500f) * 500f),
+                cMax = max(4000f, ceil(((i.maxOrNull() ?: 0) + 50) / 500f) * 500f),
+                vMin = min(4150f, floor(((v.minOrNull() ?: 4150) - 20) / 50f) * 50f),
+                vMax = max(4470f, ceil(((v.maxOrNull() ?: 4470) + 20) / 50f) * 50f),
+                tMin = min(300f, floor(((t.minOrNull() ?: 300) - 5) / 50f) * 50f),
+                tMax = max(460f, ceil(((t.maxOrNull() ?: 460) + 5) / 50f) * 50f),
+            )
+        }
+    }
+}
+
 /** Geometry of the timeline canvas in px; shared with the screenshot tests that drag its handles. */
-class TimelineGeom(val width: Float, d: Density) {
+class TimelineGeom(val width: Float, d: Density, val range: Ranges = Ranges()) {
     private val density = d.density
     fun dp(v: Number): Float = v.toFloat() * density
 
@@ -55,7 +84,7 @@ class TimelineGeom(val width: Float, d: Density) {
     val cTop = dp(36)
     val cBottom = cTop + dp(104)
     val vTop = cBottom + dp(14)
-    val vBottom = vTop + dp(76)
+    val vBottom = vTop + dp(84)
     val chipTop = vBottom + dp(8)
     val tTop = vBottom + dp(42)
     val tBottom = tTop + dp(84)
@@ -74,17 +103,17 @@ class TimelineGeom(val width: Float, d: Density) {
         return if (f <= 0.6) f / 0.6 * SPLIT else SPLIT + (f - 0.6) / 0.4 * (END - SPLIT)
     }
 
-    fun cy(ma: Float) = cTop + (C_MAX - ma.coerceIn(C_MIN, C_MAX)) / (C_MAX - C_MIN) * (cBottom - cTop)
-    fun cVal(y: Float) = C_MAX - (y - cTop) / (cBottom - cTop) * (C_MAX - C_MIN)
-    fun vy(mv: Float) = vTop + (V_MAX - mv.coerceIn(V_MIN, V_MAX)) / (V_MAX - V_MIN) * (vBottom - vTop)
-    fun vVal(y: Float) = V_MAX - (y - vTop) / (vBottom - vTop) * (V_MAX - V_MIN)
-    fun ty(dc: Float) = tTop + (T_MAX - dc.coerceIn(T_MIN, T_MAX)) / (T_MAX - T_MIN) * (tBottom - tTop)
-    fun tVal(y: Float) = T_MAX - (y - tTop) / (tBottom - tTop) * (T_MAX - T_MIN)
+    fun cy(ma: Float) = cTop + (range.cMax - ma.coerceIn(range.cMin, range.cMax)) / (range.cMax - range.cMin) * (cBottom - cTop)
+    fun cVal(y: Float) = range.cMax - (y - cTop) / (cBottom - cTop) * (range.cMax - range.cMin)
+    fun vy(mv: Float) = vTop + (range.vMax - mv.coerceIn(range.vMin, range.vMax)) / (range.vMax - range.vMin) * (vBottom - vTop)
+    fun vVal(y: Float) = range.vMax - (y - vTop) / (vBottom - vTop) * (range.vMax - range.vMin)
+    fun ty(dc: Float) = tTop + (range.tMax - dc.coerceIn(range.tMin, range.tMax)) / (range.tMax - range.tMin) * (tBottom - tTop)
+    fun tVal(y: Float) = range.tMax - (y - tTop) / (tBottom - tTop) * (range.tMax - range.tMin)
 
     /** Unclamped mappings for data paths (clipped to the chart instead of flattened on its edge). */
-    fun cyRaw(ma: Float) = cTop + (C_MAX - ma) / (C_MAX - C_MIN) * (cBottom - cTop)
-    fun vyRaw(mv: Float) = vTop + (V_MAX - mv) / (V_MAX - V_MIN) * (vBottom - vTop)
-    fun tyRaw(dc: Float) = tTop + (T_MAX - dc) / (T_MAX - T_MIN) * (tBottom - tTop)
+    fun cyRaw(ma: Float) = cTop + (range.cMax - ma) / (range.cMax - range.cMin) * (cBottom - cTop)
+    fun vyRaw(mv: Float) = vTop + (range.vMax - mv) / (range.vMax - range.vMin) * (vBottom - vTop)
+    fun tyRaw(dc: Float) = tTop + (range.tMax - dc) / (range.tMax - range.tMin) * (tBottom - tTop)
 
     class Knob(
         val name: String,
@@ -103,18 +132,18 @@ class TimelineGeom(val width: Float, d: Density) {
 
     private fun clampY(y: Float, top: Float, bottom: Float) = y.coerceIn(top + knobH / 2, bottom - knobH / 2)
 
-    private fun amps(ma: Float): String = f1(ma / 1000f) + if (ma > C_MAX) "↑" else ""
+    private fun amps(ma: Float): String = f1(ma / 1000f) + if (ma > range.cMax) "↑" else ""
 
     fun knobSpecs(s: ProtoState, v: (String) -> Float): List<Knob> = buildList {
         val cap = v("fcc_cap_ma")
         if (cap < 1f) {
             add(Knob("fcc_cap_ma", cTop + knobH / 2, "+", lineVisible = false, plus = true, icon = Limit.MANUAL))
         } else {
-            add(Knob("fcc_cap_ma", clampY(cy(cap), cTop, cBottom), amps(cap), cap <= C_MAX, icon = Limit.MANUAL))
+            add(Knob("fcc_cap_ma", clampY(cy(cap), cTop, cBottom), amps(cap), cap <= range.cMax, icon = Limit.MANUAL))
         }
         if (s.eff("thermal_override") == 1) {
             val o = v("thermal_override_ma")
-            add(Knob("thermal_override_ma", clampY(cy(o), cTop, cBottom), amps(o), o <= C_MAX, icon = Limit.THERMAL))
+            add(Knob("thermal_override_ma", clampY(cy(o), cTop, cBottom), amps(o), o <= range.cMax, icon = Limit.THERMAL))
         }
         val ceil = v("fv_ceiling_mv")
         val drop = v("fv_drop_max_mv")
@@ -189,12 +218,10 @@ class TimelineGeom(val width: Float, d: Density) {
     companion object {
         const val SPLIT = 60.0
         const val END = 300.0
-        const val C_MIN = -1000f
-        const val C_MAX = 4000f
-        const val V_MIN = 4150f
-        const val V_MAX = 4470f
-        const val T_MIN = 300f
-        const val T_MAX = 460f
+        /** Column width of the data traces: denser columns become a min/max band with a median line. */
+        const val COLUMN_DP = 4f
+
+        fun of(width: Float, d: Density, s: ProtoState) = TimelineGeom(width, d, Ranges.of(s))
         val TICKS = listOf(0.0, 20.0, 40.0, 60.0, 120.0, 180.0, 240.0, 300.0)
         val LABELS = setOf(0.0, 20.0, 40.0, 60.0, 180.0, 300.0)
         val PARAMS = listOf(
@@ -228,7 +255,7 @@ fun Timeline(state: ProtoState, modifier: Modifier = Modifier) {
     val enabled = state.enabled
 
     BoxWithConstraints(modifier.fillMaxWidth()) {
-        val g = remember(constraints.maxWidth, density) { TimelineGeom(constraints.maxWidth.toFloat(), density) }
+        val g = remember(constraints.maxWidth, density) { TimelineGeom.of(constraints.maxWidth.toFloat(), density, state) }
         val heightDp = with(density) { g.height.toDp() }
         Box(Modifier.fillMaxWidth().height(heightDp)) {
             Canvas(
@@ -286,15 +313,21 @@ fun Timeline(state: ProtoState, modifier: Modifier = Modifier) {
                         textAt(tm, if (last) "300 s" else tt.toInt().toString(), x, g.tBottom + 4.dp.toPx(), small, if (last) 0.8f else 0.5f, 0f)
                     }
                 }
-                for (a in listOf(0, 1000, 2000, 3000)) {
+                var a = ceil(g.range.cMin / 1000f).toInt() * 1000
+                while (a <= 3000) {
                     val y = g.cy(a.toFloat())
                     drawLine(grid, Offset(g.left, y), Offset(g.right, y), if (a == 0) hair else hair / 2)
-                    textAt(tm, if (a == 3000) "3 A" else "${a / 1000}", g.left - 4.dp.toPx(), y, small, 1f, 0.5f)
+                    textAt(tm, if (a == 3000) "3 A" else f1(a / 1000f).removeSuffix(".0"), g.left - 4.dp.toPx(), y, small, 1f, 0.5f)
+                    a += 1000
                 }
-                for (mv in listOf(4200, 4300, 4400)) {
+                var mv = ceil(g.range.vMin / 100f).toInt() * 100
+                while (mv <= 4400) {
                     val y = g.vy(mv.toFloat())
                     drawLine(grid, Offset(g.left, y), Offset(g.right, y), hair / 2)
-                    textAt(tm, if (mv == 4400) "4.4 V" else f1(mv / 1000f), g.left - 4.dp.toPx(), y, small, 1f, 0.5f)
+                    if ((mv / 100) % 2 == 0) {
+                        textAt(tm, if (mv == 4400) "4.4 V" else f1(mv / 1000f), g.left - 4.dp.toPx(), y, small, 1f, 0.5f)
+                    }
+                    mv += 100
                 }
                 for (dc in listOf(300, 350, 400, 450)) {
                     val y = g.ty(dc.toFloat())
@@ -391,26 +424,29 @@ fun Timeline(state: ProtoState, modifier: Modifier = Modifier) {
                     drawLine(ink.copy(alpha = handleAlpha), Offset(g.left, k.k.y), Offset(maxOf(g.right, k.rect.left), k.k.y), width, pathEffect = effect)
                 }
 
-                // ---- data: battery current (area), FCC in force (thin step), vbat, temperature
-                clipRect(g.left, g.cTop, g.right, g.cBottom) {
-                    val area = Path()
-                    val line = Path()
-                    for (i in 0 until n) {
-                        val x = g.x(ts[i])
-                        val y = g.cyRaw((state.samples[i].ibatMa ?: 0).toFloat())
-                        if (i == 0) {
-                            line.moveTo(x, y)
-                            area.moveTo(x, g.cy(0f))
-                            area.lineTo(x, y)
-                        } else {
-                            line.lineTo(x, y)
-                            area.lineTo(x, y)
-                        }
-                    }
-                    area.lineTo(g.x(ts[n - 1]), g.cy(0f))
-                    area.close()
-                    drawPath(area, id.battery.copy(alpha = 0.22f))
-                    drawPath(line, id.battery, style = Stroke(1.5.dp.toPx()))
+                // ---- data: battery current (area split at 0 A), FCC in force (thin step), vbat, temperature.
+                // Where more than two samples share a column (the compressed part of the axis) the trace is a
+                // min/max band with the median through it, so phone-load noise does not turn into a comb.
+                val colW = TimelineGeom.COLUMN_DP.dp.toPx()
+                val xs = FloatArray(n) { g.x(ts[it]) }
+                val y0 = g.cy(0f)
+                val curT = trace(xs, FloatArray(n) { g.cyRaw((state.samples[it].ibatMa ?: 0).toFloat()) }, colW)
+                val curLine = Path().apply { through(curT.points) }
+                val curArea = Path().apply {
+                    moveTo(curT.points.first().x, y0)
+                    for (p in curT.points) lineTo(p.x, p.y)
+                    lineTo(curT.points.last().x, y0)
+                    close()
+                }
+                clipRect(g.left, g.cTop, g.right, y0) {
+                    drawPath(curArea, id.battery.copy(alpha = 0.22f))
+                    drawPath(curT.band, id.battery.copy(alpha = 0.3f))
+                    drawPath(curLine, id.battery, style = Stroke(1.5.dp.toPx()))
+                }
+                clipRect(g.left, y0, g.right, g.cBottom) {
+                    drawPath(curArea, ink2.copy(alpha = 0.14f))
+                    drawPath(curT.band, ink2.copy(alpha = 0.22f))
+                    drawPath(curLine, ink2, style = Stroke(1.5.dp.toPx()))
                 }
                 val fcc = Path()
                 for (i in 0 until n) {
@@ -426,22 +462,14 @@ fun Timeline(state: ProtoState, modifier: Modifier = Modifier) {
                 drawPath(fcc, ink2.copy(alpha = 0.8f), style = Stroke(hair, pathEffect = dashed(1.5.dp.toPx(), 2.dp.toPx())))
                 textAt(tm, "目标", g.left + 3.dp.toPx(), g.cy((state.samples[0].fccEffMa ?: 0).toFloat()) - 2.dp.toPx(), small, 0f, 1f)
                 clipRect(g.left, g.vTop, g.right, g.vBottom) {
-                    val vp = Path()
-                    for (i in 0 until n) {
-                        val x = g.x(ts[i])
-                        val y = g.vyRaw((state.samples[i].vbatMv ?: 0).toFloat())
-                        if (i == 0) vp.moveTo(x, y) else vp.lineTo(x, y)
-                    }
-                    drawPath(vp, id.battery, style = Stroke(1.5.dp.toPx()))
+                    val vt = trace(xs, FloatArray(n) { g.vyRaw((state.samples[it].vbatMv ?: 0).toFloat()) }, colW)
+                    drawPath(vt.band, id.battery.copy(alpha = 0.3f))
+                    drawPath(Path().apply { through(vt.points) }, id.battery, style = Stroke(1.5.dp.toPx()))
                 }
                 clipRect(g.left, g.tTop, g.right, g.tBottom) {
-                    val tp = Path()
-                    for (i in 0 until n) {
-                        val x = g.x(ts[i])
-                        val y = g.tyRaw((state.samples[i].tempDc ?: 0).toFloat())
-                        if (i == 0) tp.moveTo(x, y) else tp.lineTo(x, y)
-                    }
-                    drawPath(tp, id.battery, style = Stroke(1.5.dp.toPx()))
+                    val tt = trace(xs, FloatArray(n) { g.tyRaw((state.samples[it].tempDc ?: 0).toFloat()) }, colW)
+                    drawPath(tt.band, id.battery.copy(alpha = 0.3f))
+                    drawPath(Path().apply { through(tt.points) }, id.battery, style = Stroke(1.5.dp.toPx()))
                 }
                 if (changed && pred != null) {
                     val x = g.x(predX.toDouble())
@@ -531,4 +559,57 @@ fun Timeline(state: ProtoState, modifier: Modifier = Modifier) {
             ParamPopover(state, "timeline")
         }
     }
+}
+
+/** A data trace: the points of its line, and the min/max band of the dense columns. */
+private class Trace(val points: List<Offset>, val band: Path)
+
+/**
+ * Samples (x, y in px) grouped by columns of [colW] px. A column holding more than two samples becomes
+ * one median point plus a band from its min to its max; sparser columns keep every sample.
+ */
+private fun trace(xs: FloatArray, ys: FloatArray, colW: Float): Trace {
+    val points = ArrayList<Offset>(xs.size)
+    val band = Path()
+    val top = ArrayList<Offset>()
+    val bottom = ArrayList<Offset>()
+    fun flush() {
+        if (top.isNotEmpty()) {
+            band.moveTo(top[0].x, top[0].y)
+            for (k in 1 until top.size) band.lineTo(top[k].x, top[k].y)
+            for (k in bottom.indices.reversed()) band.lineTo(bottom[k].x, bottom[k].y)
+            band.close()
+        }
+        top.clear()
+        bottom.clear()
+    }
+    val n = xs.size
+    var i = 0
+    while (i < n) {
+        val col = floor(xs[i] / colW)
+        var j = i
+        while (j + 1 < n && floor(xs[j + 1] / colW) == col) j++
+        if (j - i + 1 > 2) {
+            val sorted = ys.copyOfRange(i, j + 1).sorted()
+            val m = sorted.size
+            val median = if (m % 2 == 1) sorted[m / 2] else (sorted[m / 2 - 1] + sorted[m / 2]) / 2
+            val x0 = col * colW
+            val x1 = x0 + colW
+            points += Offset((x0 + x1) / 2, median)
+            top += Offset(x0, sorted.first())
+            top += Offset(x1, sorted.first())
+            bottom += Offset(x0, sorted.last())
+            bottom += Offset(x1, sorted.last())
+        } else {
+            flush()
+            for (k in i..j) points += Offset(xs[k], ys[k])
+        }
+        i = j + 1
+    }
+    flush()
+    return Trace(points, band)
+}
+
+private fun Path.through(points: List<Offset>) {
+    points.forEachIndexed { k, p -> if (k == 0) moveTo(p.x, p.y) else lineTo(p.x, p.y) }
 }

@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
@@ -360,7 +359,6 @@ fun ToggleTag(
     enabled: Boolean,
     onToggle: () -> Unit,
     modifier: Modifier = Modifier,
-    badge: String? = null,
 ) {
     val cs = MaterialTheme.colorScheme
     val bg by animateColorAsState(if (on) cs.secondaryContainer else cs.surfaceContainerLowest, label = "tag")
@@ -390,18 +388,20 @@ fun ToggleTag(
                 )
             }
         }
-        if (badge != null) {
-            Box(
-                Modifier
-                    .align(Alignment.TopEnd)
-                    .offset(x = 5.dp, y = (-7).dp)
-                    .sizeIn(minWidth = 16.dp, minHeight = 16.dp)
-                    .background(cs.tertiary, CircleShape)
-                    .padding(horizontal = 4.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(badge, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = cs.onTertiary, maxLines = 1)
-            }
-        }
+    }
+}
+
+/** A small count on its own (e.g. on a link line next to the switch it belongs to), never over a label. */
+@Composable
+fun CountBadge(text: String, modifier: Modifier = Modifier) {
+    val cs = MaterialTheme.colorScheme
+    Box(
+        modifier
+            .sizeIn(minWidth = 18.dp, minHeight = 18.dp)
+            .background(cs.tertiary, CircleShape)
+            .padding(horizontal = 4.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = cs.onTertiary, maxLines = 1)
     }
 }

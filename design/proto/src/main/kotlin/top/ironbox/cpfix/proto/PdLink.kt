@@ -33,6 +33,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Density
@@ -189,43 +190,69 @@ private fun VxIPlane(state: ProtoState) {
                     drawCircle(id.charger, 4.5.dp.toPx(), Offset(g.x(f.maxMa / 1000f), g.y(f.mv / 1000f)))
                 }
 
-                // operating point: request (hollow) and actual (filled) with the recent trail
+                // operating point: request (hollow) and actual (filled) with the recent trail. With the pumps off
+                // they are the last pump-phase values: ghosted (dashed outlines, no trail), the live point is on 5 V.
                 if (op != null) {
-                    val alpha = if (pumps) 1f else 0.35f
-                    val trail = (op.idx downTo state.tuneStart.coerceAtLeast(0))
-                        .filter { state.pumpsOn[it] }
-                        .take(24)
-                    for ((k, j) in trail.withIndex()) {
-                        val s = state.samples[j]
-                        val c = Offset(g.x(((s.cpmIbusMa ?: 0) + (s.cpsIbusMa ?: 0)) / 1000f), g.y((s.cpmVbusMv ?: 0) / 1000f))
-                        drawCircle(id.charger.copy(alpha = alpha * (0.6f - k * 0.02f)), 2.5.dp.toPx(), c)
-                    }
                     val act = Offset(g.x(op.ibusMa / 1000f), g.y(op.vbusMv / 1000f))
                     val req = Offset(g.x(op.reqMa / 1000f), g.y(op.reqMv / 1000f))
-                    drawLine(ink2.copy(alpha = 0.6f * alpha), act, req, hair, pathEffect = dashed(3.dp.toPx(), 3.dp.toPx()))
-                    // leader to the switch that decides the request current
-                    drawLine(ink2, req, Offset(g.x(2.35f), g.y(SOURCE_CHIP_V)), hair, pathEffect = dashed(2.dp.toPx(), 2.dp.toPx()))
-                    drawCircle(cs.surfaceContainerLow, 6.dp.toPx(), req)
-                    drawCircle(id.charger.copy(alpha = alpha), 6.dp.toPx(), req, style = Stroke(2.dp.toPx()))
-                    drawCircle(cs.surfaceContainerLow, 7.5.dp.toPx(), act)
-                    drawCircle(id.charger.copy(alpha = alpha), 6.dp.toPx(), act)
+                    val leaderEnd = Offset(g.x(2.35f), g.y(SOURCE_CHIP_V))
+                    val ring = Stroke(1.2.dp.toPx(), pathEffect = dashed(2.dp.toPx(), 2.dp.toPx()))
+                    if (pumps) {
+                        val trail = (op.idx downTo state.tuneStart.coerceAtLeast(0))
+                            .filter { state.pumpsOn[it] }
+                            .take(24)
+                        for ((k, j) in trail.withIndex()) {
+                            val s = state.samples[j]
+                            val c = Offset(g.x(((s.cpmIbusMa ?: 0) + (s.cpsIbusMa ?: 0)) / 1000f), g.y((s.cpmVbusMv ?: 0) / 1000f))
+                            drawCircle(id.charger.copy(alpha = 0.6f - k * 0.02f), 2.5.dp.toPx(), c)
+                        }
+                        drawLine(ink2.copy(alpha = 0.6f), act, req, hair, pathEffect = dashed(3.dp.toPx(), 3.dp.toPx()))
+                        // leader to the switch that decides the request current
+                        drawLine(ink2, req, leaderEnd, hair, pathEffect = dashed(2.dp.toPx(), 2.dp.toPx()))
+                        drawCircle(cs.surfaceContainerLow, 6.dp.toPx(), req)
+                        drawCircle(id.charger, 6.dp.toPx(), req, style = Stroke(2.dp.toPx()))
+                        drawCircle(cs.surfaceContainerLow, 7.5.dp.toPx(), act)
+                        drawCircle(id.charger, 6.dp.toPx(), act)
+                    } else {
+                        val ghost = ink2.copy(alpha = 0.5f)
+                        drawLine(ink2.copy(alpha = 0.25f), act, req, hair, pathEffect = dashed(3.dp.toPx(), 3.dp.toPx()))
+                        drawLine(ink2.copy(alpha = 0.3f), req, leaderEnd, hair, pathEffect = dashed(2.dp.toPx(), 2.dp.toPx()))
+                        drawCircle(cs.surfaceContainerLow, 6.dp.toPx(), req)
+                        drawCircle(ghost, 6.dp.toPx(), req, style = ring)
+                        drawCircle(cs.surfaceContainerLow, 6.dp.toPx(), act)
+                        drawCircle(ink2.copy(alpha = 0.12f), 6.dp.toPx(), act)
+                        drawCircle(ghost, 6.dp.toPx(), act, style = ring)
+                    }
 
-                    // request bound: the short tick above the actual point is clamp_headroom_mv
+                    // request bound: the short tick above the actual point is clamp_headroom_mv (ghosted while the
+                    // pumps are off; still draggable, it applies to the next pump phase)
                     val (a, b) = g.boundTick(op, headroom)
-                    val handleAlpha = if (enabled) 1f else 0.38f
-                    drawLine(ink.copy(alpha = handleAlpha), a, b, 2.dp.toPx())
                     val dragging = state.isDragging("clamp_headroom_mv")
-                    drawCircle((if (dragging) cs.primary else cs.surfaceContainerHighest).copy(alpha = handleAlpha), 6.dp.toPx(), b)
-                    drawCircle(ink.copy(alpha = handleAlpha), 6.dp.toPx(), b, style = Stroke(1.5.dp.toPx()))
-                    textAt(tm, "+" + f2(headroom / 1000f) + " V", a.x - 4.dp.toPx(), a.y, small.copy(color = ink), 1f, 0.5f)
+                    val live = pumps || dragging
+                    val handleAlpha = if (!enabled) 0.38f else if (live) 1f else 0.4f
+                    val c = ink.copy(alpha = handleAlpha)
+                    drawLine(c, a, b, if (live) 2.dp.toPx() else 1.5.dp.toPx(), pathEffect = if (live) null else dashed(3.dp.toPx(), 2.dp.toPx()))
+                    drawCircle((if (dragging) cs.primary else if (live) cs.surfaceContainerHighest else cs.surfaceContainerLow).copy(alpha = if (live) handleAlpha else 1f), 6.dp.toPx(), b)
+                    drawCircle(c, 6.dp.toPx(), b, style = if (live) Stroke(1.5.dp.toPx()) else ring)
+                    textAt(tm, "+" + f2(headroom / 1000f) + " V", a.x - 4.dp.toPx(), a.y, small.copy(color = if (live) ink else ink2.copy(alpha = 0.6f)), 1f, 0.5f)
                 }
                 if (!pumps) {
-                    // pumps off: the 5 V contract carries the buck charge; only its bus voltage is measured
+                    // pumps off: the live point is on the 5 V fixed contract (buck path); only its bus voltage is measured
                     fixed.minByOrNull { it.mv }?.let { f ->
-                        val c = Offset(g.x(f.maxMa / 1000f), g.y(f.mv / 1000f))
-                        drawCircle(id.charger, 10.dp.toPx(), c, style = Stroke(2.dp.toPx()))
+                        val buck = ink2
+                        val y5 = g.y(f.mv / 1000f)
+                        val c = Offset(g.x(f.maxMa / 1000f), y5)
+                        drawLine(buck.copy(alpha = 0.7f), Offset(g.x(0f), y5), c, 2.dp.toPx())
+                        drawCircle(cs.surfaceContainerLow, 9.dp.toPx(), c)
+                        drawCircle(buck, 9.dp.toPx(), c, style = Stroke(2.dp.toPx()))
+                        drawCircle(buck, 5.dp.toPx(), c)
                         val bus = state.samples[i].cpmVbusMv ?: 0
-                        textAt(tm, f1(bus / 1000f) + " V", c.x - 14.dp.toPx(), c.y, small.copy(color = ink), 1f, 0.5f)
+                        val l = tm.measure("5 V 直充 · " + f1(bus / 1000f) + " V", TextStyle(fontSize = 10.sp, fontWeight = FontWeight.Medium, color = cs.surface))
+                        val w = l.size.width + 10.dp.toPx()
+                        val h = l.size.height + 4.dp.toPx()
+                        val lx = c.x - 13.dp.toPx() - w
+                        drawRoundRect(buck, Offset(lx, y5 - h / 2), Size(w, h), CornerRadius(h / 2))
+                        drawText(l, topLeft = Offset(lx + 5.dp.toPx(), y5 - l.size.height / 2f))
                     }
                 }
             }
@@ -298,10 +325,16 @@ private fun HealthRow(state: ProtoState) {
             on = state.raw("pd_recovery") != 0,
             enabled = enabled,
             onToggle = { state.commit("pd_recovery", 1 - state.raw("pd_recovery")) },
-            badge = if (hardResets > 0) "$hardResets" else null,
             modifier = Modifier.testTag("tag_pd_recovery"),
         )
-        Spacer(Modifier.width(8.dp))
+        if (hardResets > 0) {
+            // hard resets seen so far: on the link line next to the switch, clear of its label
+            Spacer(Modifier.width(4.dp))
+            CountBadge("$hardResets", Modifier.testTag("hard_resets"))
+            Spacer(Modifier.width(4.dp))
+        } else {
+            Spacer(Modifier.width(8.dp))
+        }
         Box(Modifier.size(26.dp).background(cs.surfaceContainerLow, CircleShape), contentAlignment = Alignment.Center) {
             Icon(Icons.Filled.PhoneAndroid, contentDescription = "手机", tint = cs.onSurfaceVariant, modifier = Modifier.size(20.dp))
         }
@@ -324,7 +357,7 @@ private fun SoftResetDots(state: ProtoState) {
         val k = ((px - x0) / spacing).roundToInt() + 1
         return if (k < 2) 0 else k.coerceAtMost(10)
     }
-    Box(Modifier.width(110.dp).height(44.dp)) {
+    Box(Modifier.width(100.dp).height(44.dp)) {
         Canvas(
             Modifier
                 .fillMaxSize()
