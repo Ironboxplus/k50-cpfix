@@ -273,7 +273,7 @@ fun PowerPath(state: PageState, modifier: Modifier = Modifier) {
                 drawText(el, topLeft = Offset((g.c2.x - el.size.width / 2).coerceAtMost(size.width - el.size.width - 2.dp.toPx()), ny + nums.size.height + vl.size.height + 2.dp.toPx()))
 
                 // limit clamp on the pump pair, at the end of the path where it acts
-                if (limit != null) {
+                if (limit != null && online) {
                     val x = g.limitX(limit.phoneSide)
                     val fill = if (limit.critical) id.critical else id.warn
                     val onFill = if (limit.critical) id.onCritical else id.onWarn
