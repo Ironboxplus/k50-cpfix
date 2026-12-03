@@ -1,0 +1,482 @@
+package top.ironbox.cpfix.proto
+
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Thermostat
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlin.math.abs
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+/** Geometry of the timeline canvas in px; shared with the screenshot tests that drag its handles. */
+class TimelineGeom(val width: Float, d: Density) {
+    private val density = d.density
+    fun dp(v: Number): Float = v.toFloat() * density
+
+    val left = dp(34)
+    val right = width - dp(54)
+    val stripTop = 0f
+    val stripBottom = dp(18)
+    val barTop = stripBottom + dp(2)
+    val barBottom = barTop + dp(4)
+    val cTop = dp(36)
+    val cBottom = cTop + dp(118)
+    val vTop = cBottom + dp(14)
+    val vBottom = vTop + dp(100)
+    val chipTop = vBottom + dp(8)
+    val tTop = vBottom + dp(42)
+    val tBottom = tTop + dp(100)
+    val height = tBottom + dp(22)
+    val knobW = dp(42)
+    val knobH = dp(20)
+
+    /** Piecewise time axis: the first minute (where the pumps run and stop) gets 60 % of the width. */
+    fun x(time: Double): Float {
+        val f = if (time <= SPLIT) time / SPLIT * 0.6 else 0.6 + (time - SPLIT) / (END - SPLIT) * 0.4
+        return left + (right - left) * f.coerceIn(0.0, 1.0).toFloat()
+    }
+
+    fun timeAt(px: Float): Double {
+        val f = ((px - left) / (right - left)).toDouble().coerceIn(0.0, 1.0)
+        return if (f <= 0.6) f / 0.6 * SPLIT else SPLIT + (f - 0.6) / 0.4 * (END - SPLIT)
+    }
+
+    fun cy(ma: Float) = cTop + (C_MAX - ma.coerceIn(C_MIN, C_MAX)) / (C_MAX - C_MIN) * (cBottom - cTop)
+    fun cVal(y: Float) = C_MAX - (y - cTop) / (cBottom - cTop) * (C_MAX - C_MIN)
+    fun vy(mv: Float) = vTop + (V_MAX - mv.coerceIn(V_MIN, V_MAX)) / (V_MAX - V_MIN) * (vBottom - vTop)
+    fun vVal(y: Float) = V_MAX - (y - vTop) / (vBottom - vTop) * (V_MAX - V_MIN)
+    fun ty(dc: Float) = tTop + (T_MAX - dc.coerceIn(T_MIN, T_MAX)) / (T_MAX - T_MIN) * (tBottom - tTop)
+    fun tVal(y: Float) = T_MAX - (y - tTop) / (tBottom - tTop) * (T_MAX - T_MIN)
+
+    class Knob(
+        val name: String,
+        val y: Float,
+        val text: String,
+        val lineVisible: Boolean,
+        val hatched: Boolean = false,
+        val plus: Boolean = false,
+    )
+
+    class Placed(val k: Knob, val rect: Rect, val col: Int)
+
+    private fun clampY(y: Float, top: Float, bottom: Float) = y.coerceIn(top + knobH / 2, bottom - knobH / 2)
+
+    private fun amps(ma: Float): String = f1(ma / 1000f) + if (ma > C_MAX) "↑" else ""
+
+    fun knobSpecs(s: ProtoState, v: (String) -> Float): List<Knob> = buildList {
+        val cap = v("fcc_cap_ma")
+        if (cap < 1f) {
+            add(Knob("fcc_cap_ma", cTop + knobH / 2, "+", lineVisible = false, plus = true))
+        } else {
+            add(Knob("fcc_cap_ma", clampY(cy(cap), cTop, cBottom), amps(cap), cap <= C_MAX))
+        }
+        if (s.eff("thermal_override") == 1) {
+            val o = v("thermal_override_ma")
+            add(Knob("thermal_override_ma", clampY(cy(o), cTop, cBottom), amps(o), o <= C_MAX))
+        }
+        val ceil = v("fv_ceiling_mv")
+        val drop = v("fv_drop_max_mv")
+        val fv = min(ceil, Vendor.DT_FV_MV - min(Vendor.CYCLE_DROP_MV.toFloat(), drop))
+        val entry = fv - v("entry_vbat_margin_mv")
+        add(Knob("fv_ceiling_mv", clampY(vy(ceil), vTop, vBottom), f2(ceil / 1000f), true))
+        add(Knob("fv_drop_max_mv", clampY(vy(Vendor.DT_FV_MV - drop), vTop, vBottom), f2((Vendor.DT_FV_MV - drop) / 1000f), true, hatched = true))
+        add(Knob("entry_vbat_margin_mv", clampY(vy(entry), vTop, vBottom), f2(entry / 1000f), true))
+        val hi = v("batt_temp_hi")
+        val lo = v("batt_temp_lo")
+        add(Knob("batt_temp_hi", clampY(ty(hi), tTop, tBottom), f1(hi / 10f), true))
+        add(Knob("batt_temp_lo", clampY(ty(lo), tTop, tBottom), f1(lo / 10f), true))
+    }
+
+    /** Knobs sit in the right gutter; one that would overlap another moves one column to the left. */
+    fun place(specs: List<Knob>): List<Placed> {
+        val placed = ArrayList<Placed>()
+        for (k in specs.sortedBy { it.y }) {
+            var col = 0
+            while (placed.any { it.col == col && abs(it.k.y - k.y) < knobH + dp(2) }) col++
+            val x = right + dp(6) - col * (knobW + dp(4))
+            placed += Placed(k, Rect(x, k.y - knobH / 2, x + knobW, k.y + knobH / 2), col)
+        }
+        return placed
+    }
+
+    fun knobs(s: ProtoState, v: (String) -> Float = { s.effShown(it).toFloat() }): List<Placed> = place(knobSpecs(s, v))
+
+    /** Start of the last taper run (the step the vendor tries to cut), and the FCC it would cut from. */
+    fun taperStart(s: ProtoState): Double? = s.taperExit(s.fvTarget())?.let { it - (Vendor.TAPER_DONE_COUNT - 1) }
+
+    fun taperFcc(s: ProtoState, at: Double): Float = (s.samples[s.indexAt(at)].fccEffMa ?: 2600).toFloat()
+
+    fun taperKnob(s: ProtoState, reduce: Float): Offset? {
+        val at = taperStart(s) ?: return null
+        return Offset(x(at), cy(taperFcc(s, at) - reduce))
+    }
+
+    fun hit(s: ProtoState, p: Offset): String? {
+        if (!s.enabled) return null
+        val ks = knobs(s)
+        ks.firstOrNull { it.rect.inflate(dp(5)).contains(p) }?.let { return it.k.name }
+        taperKnob(s, s.eff("taper_reduce_ma").toFloat())?.let { if ((it - p).getDistance() < dp(16)) return "taper_reduce_ma" }
+        if (p.x in left..right) {
+            val near = ks.filter { it.k.lineVisible }.minByOrNull { abs(it.k.y - p.y) }
+            if (near != null && abs(near.k.y - p.y) < dp(9)) return near.k.name
+        }
+        return null
+    }
+
+    fun valueFor(s: ProtoState, name: String, y: Float): Int = when (name) {
+        "fcc_cap_ma" -> if (y < cTop + dp(6)) 0 else snapStep(cVal(y), 100).coerceAtLeast(500)
+        "thermal_override_ma" -> if (y < cTop + dp(6)) 12400 else snapStep(cVal(y), 100)
+        "fv_ceiling_mv" -> snapStep(vVal(y), 10)
+        "fv_drop_max_mv" -> snapStep(Vendor.DT_FV_MV - vVal(y), 10)
+        "entry_vbat_margin_mv" -> snapStep(s.fvTarget() - vVal(y), 10)
+        "batt_temp_hi" -> snapStep(tVal(y), 10)
+        "batt_temp_lo" -> min(snapStep(tVal(y), 10), s.eff("batt_temp_hi") - Vendor.BAND_MIN_GAP)
+        "taper_reduce_ma" -> {
+            val at = taperStart(s) ?: 0.0
+            snapStep(taperFcc(s, at) - cVal(y), 100)
+        }
+        else -> s.raw(name)
+    }
+
+    companion object {
+        const val SPLIT = 60.0
+        const val END = 300.0
+        const val C_MIN = -1000f
+        const val C_MAX = 4000f
+        const val V_MIN = 4150f
+        const val V_MAX = 4470f
+        const val T_MIN = 300f
+        const val T_MAX = 460f
+        val TICKS = listOf(0.0, 20.0, 40.0, 60.0, 120.0, 180.0, 240.0, 300.0)
+        val PARAMS = listOf(
+            "fcc_cap_ma", "thermal_override_ma", "taper_reduce_ma", "fv_ceiling_mv", "fv_drop_max_mv",
+            "entry_vbat_margin_mv", "batt_temp_hi", "batt_temp_lo",
+        )
+    }
+}
+
+@Composable
+fun Timeline(state: ProtoState, modifier: Modifier = Modifier) {
+    val id = LocalIdentity.current
+    val cs = MaterialTheme.colorScheme
+    val tm = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val limitPainters = rememberLimitPainters()
+    val thermo = rememberVectorPainter(Icons.Filled.Thermostat)
+    val plus = rememberVectorPainter(Icons.Filled.Add)
+    val anim: Map<String, Float> = TimelineGeom.PARAMS.associateWith { state.animated(it) }
+
+    val relax = state.relaxStates()
+    val fv = state.fvTarget()
+    val pred = state.predictedExit()
+    val changed = state.exitChanged(pred)
+    val spans = state.limitSpans(relax, fv, pred)
+    val predX by animateFloatAsState(
+        targetValue = (pred ?: state.tEnd).toFloat(),
+        animationSpec = if (state.drag != null) snap<Float>() else spring<Float>(),
+        label = "pred",
+    )
+    val enabled = state.enabled
+
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val g = remember(constraints.maxWidth, density) { TimelineGeom(constraints.maxWidth.toFloat(), density) }
+        val heightDp = with(density) { g.height.toDp() }
+        Box(Modifier.fillMaxWidth().height(heightDp)) {
+            Canvas(
+                Modifier
+                    .fillMaxSize()
+                    .testTag("timeline")
+                    .paramGestures(
+                        key = g,
+                        axis = DragAxis.Vertical,
+                        hitTest = { p -> g.hit(state, p) },
+                        onDrag = { name, p -> state.preview(name, g.valueFor(state, name, p.y)) },
+                        onDragEnd = { state.endDrag() },
+                        onTap = { p ->
+                            val name = g.hit(state, p)
+                            if (name != null) {
+                                val k = g.knobs(state).firstOrNull { it.k.name == name }
+                                val anchor = k?.rect?.center
+                                    ?: g.taperKnob(state, state.eff("taper_reduce_ma").toFloat())
+                                    ?: p
+                                state.popover = Popover(name, "timeline", anchor)
+                            } else if (p.x in g.left..g.right) {
+                                state.cursor = g.timeAt(p.x)
+                            }
+                        },
+                        onScrub = { x ->
+                            state.scrubbing = true
+                            state.cursor = g.timeAt(x)
+                        },
+                        onScrubEnd = { state.scrubbing = false },
+                    ),
+            ) {
+                val hair = 1.dp.toPx()
+                val grid = cs.outlineVariant.copy(alpha = 0.6f)
+                val ink = cs.onSurface
+                val ink2 = cs.onSurfaceVariant
+                val small = TextStyle(fontSize = 10.sp, color = ink2)
+                val n = state.n
+                val ts = state.t
+                val pumps = state.pumpsOn
+                val buckFill = cs.surfaceVariant
+                val handleAlpha = if (enabled) 1f else 0.38f
+
+                // vertical time grid
+                for (tt in TimelineGeom.TICKS) {
+                    val x = g.x(tt)
+                    for ((top, bottom) in listOf(g.cTop to g.cBottom, g.vTop to g.vBottom, g.tTop to g.tBottom)) {
+                        drawLine(grid, Offset(x, top), Offset(x, bottom), hair / 2)
+                    }
+                    val label = if (tt == TimelineGeom.END) "300 s" else tt.toInt().toString()
+                    textAt(tm, label, x, g.tBottom + 4.dp.toPx(), small, if (tt == TimelineGeom.END) 0.8f else 0.5f, 0f)
+                }
+
+                // ---- state strip: which path carried the charge, and the limit bar under it
+                val strip = Rect(g.left, g.stripTop, g.right, g.stripBottom)
+                val stripText = TextStyle(fontSize = 10.sp, fontWeight = FontWeight.Medium)
+                clipPath(Path().apply { addRoundRect(RoundRect(strip, CornerRadius(4.dp.toPx()))) }) {
+                    var i0 = 0
+                    while (i0 < n) {
+                        var i1 = i0
+                        while (i1 + 1 < n && pumps[i1 + 1] == pumps[i0]) i1++
+                        val x0 = g.x(ts[i0])
+                        val x1 = if (i1 + 1 < n) g.x(ts[i1 + 1]) else g.right
+                        drawRect(if (pumps[i0]) id.pump else buckFill, Offset(x0, strip.top), Size(x1 - x0, strip.height))
+                        val label = if (pumps[i0]) "双泵" else "5 V 直充"
+                        val l = tm.measure(label, stripText.copy(color = if (pumps[i0]) Color.White else ink2))
+                        if (x1 - x0 > l.size.width + 8.dp.toPx()) {
+                            drawText(l, topLeft = Offset((x0 + x1) / 2 - l.size.width / 2, strip.center.y - l.size.height / 2))
+                        }
+                        i0 = i1 + 1
+                    }
+                    val rec = state.recordedExitT
+                    if (changed && rec != null && predX < rec) {
+                        val r = Rect(g.x(predX.toDouble()), strip.top, g.x(rec), strip.bottom)
+                        drawRect(buckFill.copy(alpha = 0.75f), r.topLeft, r.size)
+                        hatch(r, ink2.copy(alpha = 0.6f), 5.dp.toPx(), hair)
+                    }
+                }
+                for (span in spans) {
+                    val x0 = g.x(ts[span.from])
+                    val x1 = if (span.to + 1 < n) g.x(ts[span.to + 1]) else g.right
+                    val c = if (span.limit.critical) id.critical else id.warn
+                    drawRect(c, Offset(x0, g.barTop), Size(x1 - x0, g.barBottom - g.barTop))
+                    val r = 8.dp.toPx()
+                    val cx = (x0 + r).coerceAtMost(x1)
+                    drawCircle(cs.surfaceContainerLow, r + hair * 1.5f, Offset(cx, g.barTop + 2.dp.toPx()))
+                    drawCircle(c, r, Offset(cx, g.barTop + 2.dp.toPx()))
+                    iconAt(limitPainters.getValue(span.limit), cx, g.barTop + 2.dp.toPx(), 11.dp.toPx(), if (span.limit.critical) id.onCritical else id.onWarn)
+                }
+
+                // ---- current
+                for (a in listOf(0, 1000, 2000, 3000)) {
+                    val y = g.cy(a.toFloat())
+                    drawLine(grid, Offset(g.left, y), Offset(g.right, y), if (a == 0) hair else hair / 2)
+                    textAt(tm, if (a == 3000) "3 A" else "${a / 1000}", g.left - 4.dp.toPx(), y, small, 1f, 0.5f)
+                }
+                val cap = anim.getValue("fcc_cap_ma")
+                val capZone = cap >= 1f && cap < Vendor.PUMP_MIN_FCC_MA || state.isDragging("fcc_cap_ma")
+                if (capZone) {
+                    hatch(Rect(g.left, g.cy(Vendor.PUMP_MIN_FCC_MA.toFloat()), g.right, g.cy(0f)), id.warn.copy(alpha = 0.7f), 6.dp.toPx(), hair)
+                }
+                val area = Path()
+                val line = Path()
+                for (i in 0 until n) {
+                    val x = g.x(ts[i])
+                    val y = g.cy((state.samples[i].ibatMa ?: 0).toFloat())
+                    if (i == 0) {
+                        line.moveTo(x, y)
+                        area.moveTo(x, g.cy(0f))
+                        area.lineTo(x, y)
+                    } else {
+                        line.lineTo(x, y)
+                        area.lineTo(x, y)
+                    }
+                }
+                area.lineTo(g.x(ts[n - 1]), g.cy(0f))
+                area.close()
+                drawPath(area, id.battery.copy(alpha = 0.22f))
+                drawPath(line, id.battery, style = Stroke(1.5.dp.toPx()))
+                // FCC in force (step line)
+                val fcc = Path()
+                for (i in 0 until n) {
+                    val y = g.cy((state.samples[i].fccEffMa ?: 0).toFloat())
+                    if (i == 0) fcc.moveTo(g.x(ts[i]), y) else {
+                        fcc.lineTo(g.x(ts[i]), g.cy((state.samples[i - 1].fccEffMa ?: 0).toFloat()))
+                        fcc.lineTo(g.x(ts[i]), y)
+                    }
+                }
+                fcc.lineTo(g.right, g.cy((state.samples[n - 1].fccEffMa ?: 0).toFloat()))
+                drawPath(fcc, ink2, style = Stroke(1.2.dp.toPx()))
+                textAt(tm, "目标", g.left + 3.dp.toPx(), g.cy((state.samples[0].fccEffMa ?: 0).toFloat()) - 2.dp.toPx(), small, 0f, 1f)
+                // taper step the vendor tries to cut near full
+                g.taperKnob(state, anim.getValue("taper_reduce_ma"))?.let { k ->
+                    val top = g.cy(g.taperFcc(state, g.taperStart(state) ?: 0.0))
+                    val c = ink.copy(alpha = handleAlpha)
+                    drawLine(c, Offset(k.x, top), Offset(k.x, k.y), 1.5.dp.toPx(), pathEffect = dashed(3.dp.toPx(), 2.dp.toPx()))
+                    drawLine(c, Offset(k.x - 6.dp.toPx(), top), Offset(k.x + 6.dp.toPx(), top), 1.5.dp.toPx())
+                    val dragging = state.isDragging("taper_reduce_ma")
+                    drawCircle(if (dragging) cs.primary else cs.surfaceContainerHighest, 6.dp.toPx(), k)
+                    drawCircle(c, 6.dp.toPx(), k, style = Stroke(1.5.dp.toPx()))
+                    textAt(tm, "−" + f1(anim.getValue("taper_reduce_ma") / 1000f), k.x - 9.dp.toPx(), k.y, small.copy(color = ink), 1f, 0.5f)
+                }
+
+                // ---- voltage
+                for (mv in listOf(4200, 4300, 4400)) {
+                    val y = g.vy(mv.toFloat())
+                    drawLine(grid, Offset(g.left, y), Offset(g.right, y), hair / 2)
+                    textAt(tm, if (mv == 4400) "4.4 V" else f1(mv / 1000f), g.left - 4.dp.toPx(), y, small, 1f, 0.5f)
+                }
+                val drop = anim.getValue("fv_drop_max_mv")
+                if (drop > 1f) {
+                    hatch(Rect(g.left, g.vy(Vendor.DT_FV_MV.toFloat()), g.right, g.vy(Vendor.DT_FV_MV - drop)), ink2.copy(alpha = 0.55f), 5.dp.toPx(), hair)
+                }
+                clipRect(g.left, g.vTop, g.right, g.vBottom) {
+                    val vp = Path()
+                    for (i in 0 until n) {
+                        val x = g.x(ts[i])
+                        val y = g.vy((state.samples[i].vbatMv ?: 0).toFloat())
+                        if (i == 0) vp.moveTo(x, y) else vp.lineTo(x, y)
+                    }
+                    drawPath(vp, id.battery, style = Stroke(1.5.dp.toPx()))
+                }
+                if (changed && pred != null) {
+                    val x = g.x(predX.toDouble())
+                    drawLine(ink, Offset(x, g.stripTop), Offset(x, g.vBottom), 1.5.dp.toPx(), pathEffect = dashed(4.dp.toPx(), 3.dp.toPx()))
+                }
+
+                // ---- temperature: band, and the hysteresis state recomputed over the whole recording
+                for (dc in listOf(300, 350, 400, 450)) {
+                    val y = g.ty(dc.toFloat())
+                    drawLine(grid, Offset(g.left, y), Offset(g.right, y), hair / 2)
+                    textAt(tm, if (dc == 450) "45 °C" else "${dc / 10}", g.left - 4.dp.toPx(), y, small, 1f, 0.5f)
+                }
+                var i0 = 0
+                while (i0 < n) {
+                    var i1 = i0
+                    while (i1 + 1 < n && relax[i1 + 1] == relax[i0]) i1++
+                    if (!relax[i0]) {
+                        val x0 = g.x(ts[i0])
+                        val x1 = if (i1 + 1 < n) g.x(ts[i1 + 1]) else g.right
+                        drawRect(id.warn.copy(alpha = 0.2f), Offset(x0, g.tTop), Size(x1 - x0, g.tBottom - g.tTop))
+                        if (x1 - x0 > 14.dp.toPx()) {
+                            iconAt(thermo, x0 + 8.dp.toPx(), g.tBottom - 9.dp.toPx(), 13.dp.toPx(), cs.onSurface)
+                        }
+                    }
+                    i0 = i1 + 1
+                }
+                val hi = anim.getValue("batt_temp_hi")
+                val lo = anim.getValue("batt_temp_lo")
+                val bandOn = state.eff("thermal_override") == 1
+                drawRect(ink.copy(alpha = if (bandOn) 0.08f else 0.04f), Offset(g.left, g.ty(hi)), Size(g.right - g.left, g.ty(lo) - g.ty(hi)))
+                clipRect(g.left, g.tTop, g.right, g.tBottom) {
+                    val tp = Path()
+                    for (i in 0 until n) {
+                        val x = g.x(ts[i])
+                        val y = g.ty((state.samples[i].tempDc ?: 0).toFloat())
+                        if (i == 0) tp.moveTo(x, y) else tp.lineTo(x, y)
+                    }
+                    drawPath(tp, id.battery, style = Stroke(1.5.dp.toPx()))
+                }
+
+                // ---- parameter lines and their knobs
+                val knobs = g.knobs(state) { anim.getValue(it) }
+                val knobText = TextStyle(fontSize = 10.sp, fontWeight = FontWeight.Medium, color = ink)
+                for (k in knobs) {
+                    val c = ink.copy(alpha = handleAlpha)
+                    if (k.k.lineVisible) {
+                        val effect = when (k.k.name) {
+                            "entry_vbat_margin_mv", "batt_temp_lo", "thermal_override_ma" -> dashed(5.dp.toPx(), 3.dp.toPx())
+                            else -> null
+                        }
+                        val width = if (k.k.name == "fv_drop_max_mv") hair else 1.5.dp.toPx()
+                        if (!(k.k.name == "fv_drop_max_mv" && drop <= 1f)) {
+                            drawLine(c, Offset(g.left, k.k.y), Offset(maxOf(g.right, k.rect.left), k.k.y), width, pathEffect = effect)
+                        }
+                    }
+                    val dragging = state.isDragging(k.k.name)
+                    val fill = if (dragging) cs.primary else cs.surfaceContainerHighest
+                    if (k.k.plus) {
+                        drawCircle(fill.copy(alpha = handleAlpha), k.rect.height / 2, k.rect.center)
+                        drawCircle(ink2.copy(alpha = handleAlpha), k.rect.height / 2, k.rect.center, style = Stroke(hair))
+                        iconAt(plus, k.rect.center.x, k.rect.center.y, 14.dp.toPx(), ink.copy(alpha = handleAlpha))
+                    } else {
+                        knob(
+                            tm, k.rect, k.k.text,
+                            knobText.copy(color = (if (dragging) cs.onPrimary else ink).copy(alpha = handleAlpha)),
+                            fill.copy(alpha = handleAlpha), ink2.copy(alpha = handleAlpha),
+                            hatchColor = if (k.k.hatched) ink2.copy(alpha = 0.45f * handleAlpha) else null,
+                        )
+                    }
+                }
+
+                // ---- replay cursor
+                state.cursor?.let { cur ->
+                    val x = g.x(cur)
+                    val i = state.indexAt(cur)
+                    drawLine(ink, Offset(x, g.stripTop), Offset(x, g.tBottom), hair * 1.5f)
+                    val s = state.samples[i]
+                    val dots = listOf(
+                        g.cy((s.ibatMa ?: 0).toFloat()),
+                        g.vy((s.vbatMv ?: 0).toFloat()),
+                        g.ty((s.tempDc ?: 0).toFloat()),
+                    )
+                    for (y in dots) {
+                        drawCircle(cs.surfaceContainerLow, 4.5.dp.toPx(), Offset(x, y))
+                        drawCircle(id.battery, 3.dp.toPx(), Offset(x, y))
+                    }
+                    val label = "${cur.roundToInt()} s"
+                    val l = tm.measure(label, TextStyle(fontSize = 10.sp, fontWeight = FontWeight.Medium, color = cs.inverseOnSurface))
+                    val w = l.size.width + 10.dp.toPx()
+                    val h = l.size.height + 4.dp.toPx()
+                    val left = (x - w / 2).coerceIn(0f, size.width - w)
+                    val top = g.tBottom + 2.dp.toPx()
+                    drawRoundRect(cs.inverseSurface, Offset(left, top), Size(w, h), CornerRadius(h / 2))
+                    drawText(l, topLeft = Offset(left + 5.dp.toPx(), top + 2.dp.toPx()))
+                }
+            }
+            ToggleTag(
+                "放宽温控",
+                on = state.raw("thermal_override") != 0,
+                enabled = enabled,
+                onToggle = { state.commit("thermal_override", if (state.raw("thermal_override") != 0) 0 else 1) },
+                modifier = Modifier.placeAt(g.left, g.chipTop).testTag("tag_thermal_override"),
+            )
+            ParamPopover(state, "timeline")
+        }
+    }
+}
