@@ -455,3 +455,31 @@ klog_1130 的 20 W 级 PPS 源（APDO 3.3–11 V / 4.5 A）总 IBUS 从未超过
 同一 20 W 源充到平台后：`source_limit` 出现 `hold=1`，`sent` 电压比 `last_req` 低、电流约为 IBUS+100；
 dmesg `[pd_set_cap_xm] … mA:24xx`；IBUS 不低于保持前（±50 mA）；约每 60 s 一次 `probes` +1。135 W 源下
 `holds=0`。回退：`echo 0 > /sys/module/cpfix/parameters/source_limit`。
+
+### 12.5 电流跟随（0.2.37）
+
+**0.2.36 的漏洞**：12-03 02:11 第一次插电（SOC 44%，vbatt 4.40 V）时厂商每 2.3 s 只升 20 mV，源仍在跟随
+（请求 +140 mV，VBUS +68 mV，IBUS 2.16→2.29 A），P12 没有可检测的饱和，请求一直是 4500/3690 mA；297917.587
+请求 9320/3690 时收到软复位，10 ms 后 TCPM Hard Reset，这只头不再应答，后备 4 次硬复位都无效（ret 25）。
+14:28 重插（SOC 24%）时厂商每步 40 mV，342244 进入保持，此后 27 min 没有软复位。差别在厂商步长（随 vbatt
+变化），不在“第一次插电”。
+
+**依据**：同一个源（固定 PDO 5 V 3 A / 9 V 2 A / 12 V 1.5 A，PDP 18 W；APDO 3.3–11 V 4.5 A）在全部已存日志
+里的 TUNE 请求，按“请求电流 − 实测 IBUS”分组（`tools/sreset_rate.py`，仓库外 playground/remote/tools）：
+≥1200 mA 的 1371 次请求里 8 次软复位（7 次在升压那一步，IBUS 1.58–2.33 A，并非只在高电流），<600 mA 的
+701 次请求（P12 保持与 taper）0 次。PPS 请求里的电流就是源的限流点；按 4.5 A 请求一个只能给约 2.4 A 的源，
+升压瞬间的电流冲击只能靠源自己的保护兜住。把限流点放在实际电流之上一点，冲击由源的 CL 吸收。统计上
+（期望 4 次，见 0 次）支持但不证明这一点。
+
+**设计**（`cpfix_sl_track`，`source_limit=1` 时生效，无新参数）：TUNE 中每次请求的电流 = min(厂商电流,
+max(本 TUNE 会话 IBUS 最高值 + 300 mA, 1500 mA))；HOLD 时仍是平台 + 100 mA（更小）。只改 W21，电压不动；
+上限随每次实测上调，单次请求最多让电流比已给出的多 300 mA（PPS CL 精度 ±150 mA + 采样抖动），所以厂商的
+升压过程和最终功率不变。会话最高值在离开 TUNE（S6）、拔出（S14）、`source_limit=0` 时清零。保持判定未改。
+
+**测试**：`test_track`（下限、随实测上调、厂商更小时用厂商值、关闭、新会话、跟随源 12 步不保持、20 mV 步长
+饱和时 11 次请求内保持、02:11 形态不保持只跟随）；`event_c_1203` 中 297917.586 那次请求由 3690 mA 改为
+2595 mA；`replug_1203` 仍在 342244 保持；135 W 轨迹电压一次不改、电流都等于跟随上限。
+
+**验收**：`/sys/kernel/cpfix/source_limit` 的 `tracked` 在每次 TUNE 增长、`ibus_high` 为本次最高 IBUS；dmesg
+每个 TUNE 会话一行 `source_limit: tracking current`；`[pd_set_cap_xm] … mA:` 不再是 4500/3690，而是约
+IBUS+300。20 W 源在 SOC 40–60%（20 mV 步长）首次插电不再在 ~20 W 断开。

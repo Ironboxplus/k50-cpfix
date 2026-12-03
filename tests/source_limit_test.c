@@ -5,6 +5,9 @@
  *   klog_1130      20 W-class PPS source, APDO 3.3-11 V / 4.5 A, IBUS never above 2.44 A
  *   observe_135w   135 W source, the same phone and port: the source follows
  *   event_{a,b}_1129  the 2026-11-29 soft-reset events (short ranges)
+ *   event_c_1203   the 20 W source, 2026-12-03 02:11: 20 mV steps, the source still
+ *                  following, soft reset + hard reset at 2.29 A (no saturation, no hold)
+ *   replug_1203    the same source after the replug at 14:28: 40 mV steps, held at 2.35 A
  * Each TUNE request (R row) goes through cpfix_sl_step with the latest measurement
  * (M row) and the last accepted request. Up to the first hold of a TUNE session the
  * replay is exactly what the probe would have seen. After it the vendor steps from
@@ -21,13 +24,25 @@
 
 struct replay {
 	int holds, changed, bad_up, bad_low, tune_reqs;
+	int changed_mv;		/* requests whose voltage was changed (HOLD only) */
+	int bad_track;		/* outside HOLD, a current other than cpfix_sl_track */
+	int binds;		/* a later IBUS sample above the current sent: the cap would have bitten */
 	int hold_at_ms[64], nhold;
 	unsigned int max_hold_ms;	/* longest single hold */
-	unsigned long probes, drops, rehold;
-	/* soft resets and TUNE-ending adapter errors / flag HOLDs, with the hold state */
+	unsigned long probes, drops, rehold, tracked;
+	/* soft resets and TUNE-ending adapter errors / flag HOLDs, with the hold state and
+	 * the last request as it would have been sent */
 	unsigned int ev_t[64];
-	int ev_hold[64], nev;
+	int ev_hold[64], ev_ma[64], ev_oma[64], ev_top[64], nev;
 };
+
+static int event_index(const struct replay *o, unsigned int t)
+{
+	for (int i = 0; i < o->nev; i++)
+		if (o->ev_t[i] == t)
+			return i;
+	return -1;
+}
 
 /* hold state recorded at the event at t (ms), -1 if no such event */
 static int hold_at(const struct replay *o, unsigned int t)
@@ -52,6 +67,7 @@ static void replay(const char *path, int on, struct replay *o, int print)
 	struct cpfix_sl s = { 0 };
 	int tune = 0, vbus = 0, ibus = 0, last = 0, mv, ma, ret, omv, oma, v, real_mv;
 	int sim = 0, sim_last = 0;	/* counterfactual vendor request once held */
+	int sent_ma = 0, logged_ma = 0;	/* last TUNE request: current sent / logged */
 	unsigned int t, hold_start = 0;
 	enum cpfix_sl_mode prev = CP_SL_FREE;
 
@@ -65,6 +81,8 @@ static void replay(const char *path, int on, struct replay *o, int print)
 		switch (line[0]) {
 		case 'M':
 			sscanf(line, "M,%u,%d,%d", &t, &vbus, &ibus);
+			if (tune && sent_ma && ibus > sent_ma)
+				o->binds++;
 			break;
 		case 'S':
 			sscanf(line, "S,%u,%31[^,],%31[^,\n]", &t, a, b);
@@ -75,26 +93,33 @@ static void replay(const char *path, int on, struct replay *o, int print)
 				       s.mode == CP_SL_HOLD ? s.plateau + CPFIX_SL_I_MARGIN_MA : 0, vbus, ibus);
 			tune = !strcmp(b, "TUNE");
 			sim = 0;
+			sent_ma = 0;
 			if (!tune)
-				cpfix_sl_reset(&s);	/* S6 outside TUNE */
+				cpfix_sl_new_session(&s);	/* S6 outside TUNE */
 			break;
 		case 'E':
 			sscanf(line, "E,%u,%31[^,\n]", &t, kind);
 			if ((!strcmp(kind, "sreset_recv") || !strcmp(kind, "adapter_error") ||
 			     !strcmp(kind, "flag_hold")) && o->nev < 64) {
 				o->ev_t[o->nev] = t;
+				o->ev_ma[o->nev] = logged_ma;
+				o->ev_oma[o->nev] = sent_ma;
+				o->ev_top[o->nev] = s.top;
 				o->ev_hold[o->nev++] = s.mode == CP_SL_HOLD;
 			}
 			if (print && (!strcmp(kind, "sreset_recv") || !strcmp(kind, "hreset") ||
 				      !strcmp(kind, "flag_hold") || !strcmp(kind, "adapter_error")))
-				printf("  %s %u.%03u %-13s tune=%d hold=%d hold_mv=%d cap_ma=%d vbus=%d ibus=%d\n",
+				printf("  %s %u.%03u %-13s tune=%d hold=%d hold_mv=%d cap_ma=%d vbus=%d ibus=%d "
+				       "last request mA %d -> %d (ibus high %d)\n",
 				       path, t / 1000, t % 1000, kind, tune, in_hold_at(path, t, &s),
 				       s.mode == CP_SL_HOLD ? s.hold_mv : 0,
-				       s.mode == CP_SL_HOLD ? s.plateau + CPFIX_SL_I_MARGIN_MA : 0, vbus, ibus);
+				       s.mode == CP_SL_HOLD ? s.plateau + CPFIX_SL_I_MARGIN_MA : 0, vbus, ibus,
+				       logged_ma, sent_ma, s.top);
 			if (!strcmp(kind, "pd_state")) {
 				sscanf(line, "E,%u,pd_state,%d", &t, &v);
-				cpfix_sl_reset(&s);	/* new contract or detach */
+				cpfix_sl_new_session(&s);	/* new contract or detach */
 				sim = 0;
+				sent_ma = 0;
 			}
 			break;
 		case 'R':
@@ -114,6 +139,12 @@ static void replay(const char *path, int on, struct replay *o, int print)
 					mv = cpfix_min(cpfix_min(sim_last + delta, bound), 11000);
 				}
 				cpfix_sl_step(&s, on, mv, ma, sim ? sim_last : last, vbus, ibus, t, &omv, &oma);
+				if (on && s.mode != CP_SL_HOLD && oma != cpfix_sl_track(&s, ma))
+					o->bad_track++;
+				if (omv != mv)
+					o->changed_mv++;
+				logged_ma = ma;
+				sent_ma = oma;
 				if (s.mode != CP_SL_FREE)
 					sim = 1;
 				if (!ret)
@@ -150,6 +181,7 @@ static void replay(const char *path, int on, struct replay *o, int print)
 	o->probes = s.probes;
 	o->drops = s.drops;
 	o->rehold = s.rehold;
+	o->tracked = s.tracked;
 }
 
 /* Synthetic: a held source that recovers (follows the request again) is released
@@ -173,10 +205,10 @@ static void test_release(void)
 		EQ(omv, 9100, "held at %d", t);
 		last = omv;
 	}
-	/* probe: the vendor's step goes out unchanged */
+	/* probe: the vendor's voltage step goes out, the current is tracked */
 	cpfix_sl_step(&s, 1, last + 60, 4500, last, vbus, ibus, 22000 + CPFIX_SL_PROBE_MS, &omv, &oma);
 	EQ(omv, 9160, "probe: vendor request");
-	EQ(oma, 4500, "probe: vendor current");
+	EQ(oma, 2330 + CPFIX_SL_TRACK_MA, "probe: current = IBUS high + tracking margin");
 	EQ(s.probes, 1, "one probe");
 	last = omv;
 	/* the source now follows: VBUS and IBUS rise with the request */
@@ -241,11 +273,82 @@ static void test_release(void)
 	EQ(s.mode, CP_SL_FREE, "4 x 20 mV = 80 mV: below the rise threshold");
 }
 
+/* Current tracking (0.2.37) */
+static void test_track(void)
+{
+	struct cpfix_sl s = { 0 };
+	int omv, oma, i, last, ibus;
+
+	/* TUNE start: IBUS 0.75 A, the vendor asks for 4500 mA */
+	cpfix_sl_step(&s, 1, 7850, 4500, 7780, 7781, 753, 0, &omv, &oma);
+	EQ(omv, 7850, "tracking leaves the voltage alone");
+	EQ(oma, CPFIX_SL_TRACK_FLOOR_MA, "IBUS 753: the floor");
+	cpfix_sl_step(&s, 1, 7950, 4500, 7850, 7794, 1380, 1250, &omv, &oma);
+	EQ(oma, 1380 + CPFIX_SL_TRACK_MA, "IBUS 1380: IBUS + margin");
+	/* a lower sample does not lower the cap: the session high counts */
+	cpfix_sl_step(&s, 1, 8050, 4500, 7950, 7900, 1141, 2500, &omv, &oma);
+	EQ(oma, 1380 + CPFIX_SL_TRACK_MA, "IBUS 1141 after 1380: still 1380 + margin");
+	/* the vendor's own lower current wins */
+	cpfix_sl_step(&s, 1, 8050, 1200, 8050, 7900, 1141, 3750, &omv, &oma);
+	EQ(oma, 1200, "vendor 1200 below the cap: vendor");
+	EQ(s.tracked, 3, "three requests lowered");
+	/* the 12-03 02:11 request that met the soft reset: 9320/3690 at an IBUS high of 2295 */
+	s = (struct cpfix_sl){ 0 };
+	cpfix_sl_step(&s, 1, 9100, 4500, 9080, 8812, 2295, 0, &omv, &oma);
+	cpfix_sl_step(&s, 1, 9320, 3690, 9300, 8943, 2255, 2300, &omv, &oma);
+	EQ(omv, 9320, "02:11: the vendor voltage");
+	EQ(oma, 2295 + CPFIX_SL_TRACK_MA, "02:11: 3690 -> IBUS high + margin");
+	/* off: nothing, and the session high is forgotten */
+	cpfix_sl_step(&s, 0, 9320, 3690, 9300, 8943, 2255, 4600, &omv, &oma);
+	EQ(oma, 3690, "source_limit=0: vendor current");
+	EQ(s.top, 0, "source_limit=0: session high cleared");
+	/* a new session starts from the floor again */
+	s.top = 2400;
+	cpfix_sl_new_session(&s);
+	cpfix_sl_step(&s, 1, 7850, 4500, 7780, 7781, 700, 0, &omv, &oma);
+	EQ(oma, CPFIX_SL_TRACK_FLOOR_MA, "new session: floor, not the old high");
+	/* a source that follows, IBUS +250 per 100 mV step (135 W ramp): never held, the
+	 * cap stays ahead of IBUS by the margin */
+	s = (struct cpfix_sl){ 0 };
+	last = 8000;
+	ibus = 1500;
+	for (i = 0; i < 12; i++) {
+		cpfix_sl_step(&s, 1, last + 100, 4500, last, 7900 + i * 90, ibus, i * 1250, &omv, &oma);
+		EQ(oma, cpfix_min(4500, ibus + CPFIX_SL_TRACK_MA), "following ramp %d: IBUS + margin", i);
+		last = omv;
+		ibus += 250;
+	}
+	EQ(s.mode, CP_SL_FREE, "following ramp: never held");
+	EQ(s.holds, 0, "following ramp: no hold");
+	/* 20 mV steps with the source saturated (VBUS flat +-20, IBUS +-80 around 2.33 A):
+	 * held once 150 mV of requests are visible */
+	s = (struct cpfix_sl){ 0 };
+	last = 9000;
+	for (i = 0; i < 16 && s.mode != CP_SL_HOLD; i++) {
+		cpfix_sl_step(&s, 1, last + 20, 4500, last, 8750 + (i & 1 ? 20 : -20),
+			      2330 + (i % 3 - 1) * 80, i * 2300, &omv, &oma);
+		last = omv;
+	}
+	EQ(s.mode, CP_SL_HOLD, "20 mV steps, saturated: held");
+	LE(i, 12, "20 mV steps, saturated: within 12 requests (%d)", i);
+	/* the 02:11 shape: 20 mV steps, VBUS following about half, IBUS creeping: no hold */
+	s = (struct cpfix_sl){ 0 };
+	last = 9000;
+	for (i = 0; i < 40; i++) {
+		cpfix_sl_step(&s, 1, last + 20, 4500, last, 8700 + i * 10, 2100 + i * 4, i * 2300, &omv, &oma);
+		last = omv;
+	}
+	EQ(s.holds, 0, "02:11 shape (source following): no hold, only tracking");
+	EQ(oma, 2100 + 39 * 4 + CPFIX_SL_TRACK_MA, "02:11 shape: tracked");
+}
+
 int main(void)
 {
 	struct replay r, off;
+	int e;
 
 	test_release();
+	test_track();
 
 	replay("tests/fixtures/traces/klog_1130.csv", 1, &r, 1);
 	printf("klog_1130: %d TUNE requests, %d holds at", r.tune_reqs, r.holds);
@@ -268,11 +371,17 @@ int main(void)
 	replay("tests/fixtures/traces/klog_1130.csv", 0, &off, 0);
 	EQ(off.changed, 0, "klog_1130 with source_limit=0: vendor requests unchanged");
 
+	EQ(r.bad_track, 0, "klog_1130: outside HOLD the current is the tracking cap");
+
 	replay("tests/fixtures/traces/observe_135w.csv", 1, &r, 1);
-	printf("observe_135w: %d TUNE requests, %d holds, %d changed\n", r.tune_reqs, r.holds, r.changed);
+	printf("observe_135w: %d TUNE requests, %d holds, %d changed (%d voltage), %lu tracked, "
+	       "%d samples above the current sent\n",
+	       r.tune_reqs, r.holds, r.changed, r.changed_mv, r.tracked, r.binds);
 	LE(10, r.tune_reqs, "135 W: TUNE requests replayed");
 	EQ(r.holds, 0, "135 W source follows: no hold");
-	EQ(r.changed, 0, "135 W: every request unchanged");
+	EQ(r.changed_mv, 0, "135 W: every request voltage unchanged");
+	EQ(r.bad_track, 0, "135 W: current = tracking cap");
+	EQ(r.bad_low, 0, "135 W: current never below IBUS + margin");
 
 	replay("tests/fixtures/traces/klog_live_1129.csv", 1, &r, 1);
 	printf("klog_live_1129: %d TUNE requests, %d holds, %d changed\n", r.tune_reqs, r.holds, r.changed);
@@ -285,5 +394,30 @@ int main(void)
 	EQ(r.bad_up + r.bad_low, 0, "Event A 11-29: invariants");
 	replay("tests/fixtures/traces/event_b_1129.csv", 1, &r, 1);
 	EQ(r.bad_up + r.bad_low, 0, "Event B 11-29: invariants");
+
+	/* 12-03 02:11: no saturation to hold; the request that met the soft reset would
+	 * have asked for the IBUS high + margin instead of 3690 mA */
+	replay("tests/fixtures/traces/event_c_1203.csv", 1, &r, 1);
+	printf("event_c_1203: %d TUNE requests, %d holds, %lu tracked, %d samples above the current sent\n",
+	       r.tune_reqs, r.holds, r.tracked, r.binds);
+	e = event_index(&r, 297917586);
+	LE(0, e, "event_c_1203: the 297917.586 soft reset is replayed");
+	if (e >= 0) {
+		EQ(r.ev_hold[e], 0, "event_c_1203: source still following, no hold");
+		EQ(r.ev_ma[e], 3690, "event_c_1203: the vendor asked for 3690 mA");
+		EQ(r.ev_oma[e], r.ev_top[e] + CPFIX_SL_TRACK_MA, "event_c_1203: sent IBUS high + margin");
+		LE(r.ev_oma[e], 2700, "event_c_1203: at most 2.7 A instead of 3.69 A");
+	}
+	EQ(r.bad_up + r.bad_low + r.bad_track, 0, "event_c_1203: invariants");
+
+	/* 12-03 14:28 replug, same source, 40 mV steps: the hold of 0.2.36 is unchanged */
+	replay("tests/fixtures/traces/replug_1203.csv", 1, &r, 1);
+	printf("replug_1203: %d TUNE requests, %d holds at", r.tune_reqs, r.holds);
+	for (int i = 0; i < r.nhold; i++)
+		printf(" %d", r.hold_at_ms[i]);
+	printf(" s, %lu tracked\n", r.tracked);
+	LE(1, r.holds, "replug_1203: held");
+	EQ(r.nhold ? r.hold_at_ms[0] : 0, 342244, "replug_1203: first hold at 342244 as on the device");
+	EQ(r.bad_up + r.bad_low + r.bad_track, 0, "replug_1203: invariants");
 	return check_report();
 }

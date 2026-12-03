@@ -290,6 +290,18 @@ cpfix_pdr_step(struct cpfix_pdr *s, int on, int apdo_seen, enum cpfix_pdr_link l
  *
  * "Visible rise": the measurement of this cycle reflects the requests accepted so
  * far (last), not the step about to be sent, so following is judged on last - req0.
+ *
+ * Current tracking (0.2.37): the operating current of a PPS request is the source's
+ * current limit. Outside HOLD the vendor asks for the APDO maximum (4500 mA) from a
+ * source that delivers about 2.4 A, so on a voltage step only the source's own
+ * protection stands between the inrush and a soft reset. Every TUNE request is
+ * therefore capped at the highest IBUS this session has delivered + CPFIX_SL_TRACK_MA
+ * (never below CPFIX_SL_TRACK_FLOOR_MA): the cap moves up with every measurement,
+ * so the vendor's voltage ramp and the power reached are unchanged; a step can add at
+ * most that much current at once. Device logs 11-26..12-03, same source: 8 soft
+ * resets in 1371 requests at >= 1200 mA above IBUS (7 of them on a voltage up-step),
+ * none in 701 requests < 600 mA above IBUS. The 12-03 02:11 drop came at 2.29 A
+ * with the source still following 20 mV steps, before any saturation to detect.
  */
 #define CPFIX_SL_STEPS 4		/* consecutive up-steps ... */
 #define CPFIX_SL_RISE_MV 150		/* ... with a visible request rise of at least this ... */
@@ -300,6 +312,9 @@ cpfix_pdr_step(struct cpfix_pdr *s, int on, int apdo_seen, enum cpfix_pdr_link l
 #define CPFIX_SL_DROP_MA 100		/* IBUS this far below the plateau: release */
 #define CPFIX_SL_PROBE_MS 60000U	/* held this long: let the vendor's step through */
 #define CPFIX_SL_PROBE_RISE_MV 100	/* probe judged once this much of it is visible */
+#define CPFIX_SL_TRACK_MA 300		/* request <= session IBUS high + this (PPS CL accuracy 150 + noise) */
+#define CPFIX_SL_TRACK_FLOOR_MA 1500	/* ... and never below this (TUNE starts near 0.75 A) */
+#define CPFIX_SL_IBUS_SANE_MA 8000	/* DT max_ibus 6200; a larger total_ibus is a read error */
 
 enum cpfix_sl_mode { CP_SL_FREE, CP_SL_HOLD, CP_SL_PROBE };
 
@@ -308,13 +323,21 @@ struct cpfix_sl {
 	int n, req0, vbus0, ibus0, peak;	/* streak of up-steps (FREE) or the probe */
 	int gap, hold_mv, plateau;		/* HOLD / PROBE */
 	unsigned int since;			/* HOLD start, ms (wrapping) */
-	unsigned long holds, probes, rehold, drops;
+	int top;				/* highest IBUS of this TUNE session */
+	unsigned long holds, probes, rehold, drops, tracked;
 };
 
 static inline void cpfix_sl_reset(struct cpfix_sl *s)
 {
 	s->mode = CP_SL_FREE;
 	s->n = 0;
+}
+
+/* S6 outside TUNE, S14 detach, a new contract: the next TUNE tracks from scratch. */
+static inline void cpfix_sl_new_session(struct cpfix_sl *s)
+{
+	cpfix_sl_reset(s);
+	s->top = 0;
 }
 
 static inline int cpfix_max(int a, int b)
@@ -334,6 +357,12 @@ static inline int cpfix_sl_followed(const struct cpfix_sl *s, int last, int vbus
 
 	return (dv >= CPFIX_SL_VBUS_NOISE_MV && dv * 4 >= last - s->req0) ||
 		ibus - s->ibus0 > CPFIX_SL_IBUS_FLAT_MA;
+}
+
+/* Current tracking: never more than the session's IBUS high + margin, never above ma. */
+static inline int cpfix_sl_track(const struct cpfix_sl *s, int ma)
+{
+	return cpfix_min(ma, cpfix_max(s->top + CPFIX_SL_TRACK_MA, CPFIX_SL_TRACK_FLOOR_MA));
 }
 
 static inline void cpfix_sl_mark(struct cpfix_sl *s, int last, int vbus, int ibus)
@@ -360,10 +389,11 @@ static inline void cpfix_sl_held(struct cpfix_sl *s, int req, int ma, int vbus, 
  * accepted request (pdm+0x28c); vbus/ibus: master_cp_vbus and total_ibus of this
  * cycle. *out_mv / *out_ma: the request to send, never above req / ma.
  *   FREE  -> HOLD   CPFIX_SL_STEPS up-steps, visible rise >= CPFIX_SL_RISE_MV, not followed
- *   HOLD  -> PROBE  after CPFIX_SL_PROBE_MS: this one vendor step goes out unchanged
+ *   HOLD  -> PROBE  after CPFIX_SL_PROBE_MS: this one vendor voltage step goes out
  *   PROBE -> FREE   the source followed the probe, or the vendor no longer steps up
  *   PROBE -> HOLD   CPFIX_SL_PROBE_RISE_MV of the probe visible (or STEPS steps), not followed
  *   HOLD/PROBE -> FREE  IBUS CPFIX_SL_DROP_MA below the plateau
+ * Outside HOLD the current is tracked (cpfix_sl_track); in HOLD it is plateau + margin.
  */
 static inline void cpfix_sl_step(struct cpfix_sl *s, int on, int req, int ma, int last,
 				 int vbus, int ibus, unsigned int now_ms, int *out_mv, int *out_ma)
@@ -371,9 +401,14 @@ static inline void cpfix_sl_step(struct cpfix_sl *s, int on, int req, int ma, in
 	*out_mv = req;
 	*out_ma = ma;
 	if (!on) {
-		cpfix_sl_reset(s);
+		cpfix_sl_new_session(s);
 		return;
 	}
+	if (ibus > 0 && ibus <= CPFIX_SL_IBUS_SANE_MA)	/* an ADC error never moves the cap */
+		s->top = cpfix_max(s->top, ibus);
+	*out_ma = cpfix_sl_track(s, ma);
+	if (*out_ma != ma)
+		s->tracked++;
 	if (s->mode != CP_SL_FREE && ibus < s->plateau - CPFIX_SL_DROP_MA) {
 		s->drops++;			/* less delivered than held for: give it back */
 		cpfix_sl_reset(s);
@@ -387,7 +422,7 @@ static inline void cpfix_sl_step(struct cpfix_sl *s, int on, int req, int ma, in
 		s->probes++;
 		s->mode = CP_SL_PROBE;
 		cpfix_sl_mark(s, last, vbus, ibus);
-		return;				/* the vendor's request goes out */
+		return;				/* the vendor's voltage goes out */
 	}
 	if (s->mode == CP_SL_PROBE) {
 		if (req <= last || cpfix_sl_followed(s, last, vbus, ibus)) {

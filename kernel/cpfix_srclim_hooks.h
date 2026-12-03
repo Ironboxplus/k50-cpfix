@@ -4,13 +4,15 @@
  * (cpfix_sl_step in cpfix_policy.h): when the source stops following the TUNE
  * request, request the operating point it actually delivers instead of an ever
  * higher voltage at the APDO maximum current. Only W20/W21 of the vendor's own
- * request are lowered, never raised; register and memory reads only.
+ * request are lowered, never raised; register and memory reads only. Outside HOLD
+ * the current is tracked: at most this session's IBUS high + 300 mA (0.2.37).
  */
 
 static DEFINE_RAW_SPINLOCK(cp_sl_lock);
 static struct {
 	struct cpfix_sl s;
 	int last_req, last_ma, last_out_mv, last_out_ma, last_vbus, last_ibus;
+	bool track_logged;		/* first tracked request of this TUNE session printed */
 } cp_sl;
 
 /*
@@ -24,8 +26,10 @@ static int cpfix_pre_p12_request(struct kprobe *p, struct pt_regs *r)
 {
 	unsigned long irq, base = r->regs[19];
 	bool on = cpfix_on(p);
-	int mv = (int)r->regs[20], ma = (int)r->regs[21], omv, oma, vbus, ibus;
+	int mv = (int)r->regs[20], ma = (int)r->regs[21], omv, oma, vbus, ibus, top;
 	enum cpfix_sl_mode was, now;
+	unsigned long tracked;
+	bool first_track = false;
 
 	if (!READ_ONCE(cpfix_armed))
 		return 0;
@@ -33,6 +37,7 @@ static int cpfix_pre_p12_request(struct kprobe *p, struct pt_regs *r)
 	ibus = cp_start_int(base, 0x250);
 	raw_spin_lock_irqsave(&cp_sl_lock, irq);
 	was = cp_sl.s.mode;
+	tracked = cp_sl.s.tracked;
 	cpfix_sl_step(&cp_sl.s, on && READ_ONCE(cp_source_limit), mv, ma, cp_start_int(base, 0x28c),
 		      vbus, ibus, jiffies_to_msecs(jiffies), &omv, &oma);
 	cp_sl.last_req = mv;
@@ -42,8 +47,16 @@ static int cpfix_pre_p12_request(struct kprobe *p, struct pt_regs *r)
 	cp_sl.last_vbus = vbus;
 	cp_sl.last_ibus = ibus;
 	now = cp_sl.s.mode;
+	top = cp_sl.s.top;
+	if (cp_sl.s.tracked != tracked && !cp_sl.track_logged) {
+		cp_sl.track_logged = true;
+		first_track = true;
+	}
 	raw_spin_unlock_irqrestore(&cp_sl_lock, irq);
 	/* transitions only: a few lines per TUNE session at most */
+	if (first_track)
+		pr_info("source_limit: tracking current (ibus high %d): request %d/%d -> %d/%d\n",
+			top, mv, ma, omv, oma);
 	if (was == CP_SL_FREE && now == CP_SL_HOLD)
 		pr_info("source_limit: source stopped following at vbus %d ibus %d: request %d/%d -> %d/%d\n",
 			vbus, ibus, mv, ma, omv, oma);
@@ -65,12 +78,14 @@ static void cpfix_sl_forget(void)
 	unsigned long irq;
 
 	raw_spin_lock_irqsave(&cp_sl_lock, irq);
-	cpfix_sl_reset(&cp_sl.s);
+	cpfix_sl_new_session(&cp_sl.s);
+	cp_sl.track_logged = false;
 	raw_spin_unlock_irqrestore(&cp_sl_lock, irq);
 }
 
 /* on hold mode(0 free 1 hold 2 probe) streak hold_mv cap_ma held_ms holds probes
- * rehold drops, then the last request seen and what was sent */
+ * rehold drops, then the last request seen and what was sent, then the session's
+ * IBUS high and the requests whose current tracking lowered */
 static ssize_t source_limit_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
 {
 	unsigned long irq;
@@ -84,10 +99,12 @@ static ssize_t source_limit_show(struct kobject *kobj, struct kobj_attribute *at
 	raw_spin_unlock_irqrestore(&cp_sl_lock, irq);
 	return scnprintf(buf, PAGE_SIZE,
 			 "on=%d hold=%d mode=%d streak=%d hold_mv=%d cap_ma=%d held_ms=%ld holds=%lu "
-			 "probes=%lu rehold=%lu drops=%lu last_req=%d/%d sent=%d/%d vbus=%d ibus=%d\n",
+			 "probes=%lu rehold=%lu drops=%lu last_req=%d/%d sent=%d/%d vbus=%d ibus=%d "
+			 "ibus_high=%d track_ma=%d tracked=%lu\n",
 			 READ_ONCE(cp_enable) && READ_ONCE(cp_source_limit), s.mode == CP_SL_HOLD, s.mode,
 			 s.n, s.mode != CP_SL_FREE ? s.hold_mv : 0,
 			 s.mode != CP_SL_FREE ? s.plateau + CPFIX_SL_I_MARGIN_MA : 0,
 			 s.mode == CP_SL_HOLD ? (long)(jiffies_to_msecs(jiffies) - s.since) : -1L,
-			 s.holds, s.probes, s.rehold, s.drops, req, ma, omv, oma, vbus, ibus);
+			 s.holds, s.probes, s.rehold, s.drops, req, ma, omv, oma, vbus, ibus,
+			 s.top, CPFIX_SL_TRACK_MA, s.tracked);
 }
