@@ -49,7 +49,7 @@ data class Ranges(
     val cMin: Float = -1000f,
     val cMax: Float = 4000f,
     val vMin: Float = 4150f,
-    val vMax: Float = 4470f,
+    val vMax: Float = 4460f,
     val tMin: Float = 300f,
     val tMax: Float = 460f,
 ) {
@@ -61,8 +61,8 @@ data class Ranges(
             return Ranges(
                 cMin = min(-500f, floor(((i.minOrNull() ?: 0) - 50) / 500f) * 500f),
                 cMax = max(4000f, ceil(((i.maxOrNull() ?: 0) + 50) / 500f) * 500f),
-                vMin = min(4150f, floor(((v.minOrNull() ?: 4150) - 20) / 50f) * 50f),
-                vMax = max(4470f, ceil(((v.maxOrNull() ?: 4470) + 20) / 50f) * 50f),
+                vMin = min(4150f, floor(((v.minOrNull() ?: 4150) - 10) / 10f) * 10f),
+                vMax = max(4460f, ceil(((v.maxOrNull() ?: 4460) + 10) / 10f) * 10f),
                 tMin = min(300f, floor(((t.minOrNull() ?: 300) - 5) / 50f) * 50f),
                 tMax = max(460f, ceil(((t.maxOrNull() ?: 460) + 5) / 50f) * 50f),
             )
@@ -84,7 +84,8 @@ class TimelineGeom(val width: Float, d: Density, val range: Ranges = Ranges()) {
     val cTop = dp(36)
     val cBottom = cTop + dp(104)
     val vTop = cBottom + dp(14)
-    val vBottom = vTop + dp(84)
+    // 4.5 mV/dp for this session: the 4.33-4.44 handles keep the spacing they had before the range grew
+    val vBottom = vTop + dp(100)
     val chipTop = vBottom + dp(8)
     val tTop = vBottom + dp(42)
     val tBottom = tTop + dp(84)
@@ -219,7 +220,7 @@ class TimelineGeom(val width: Float, d: Density, val range: Ranges = Ranges()) {
         const val SPLIT = 60.0
         const val END = 300.0
         /** Column width of the data traces: denser columns become a min/max band with a median line. */
-        const val COLUMN_DP = 4f
+        const val COLUMN_DP = 6f
 
         fun of(width: Float, d: Density, s: ProtoState) = TimelineGeom(width, d, Ranges.of(s))
         val TICKS = listOf(0.0, 20.0, 40.0, 60.0, 120.0, 180.0, 240.0, 300.0)
@@ -324,9 +325,7 @@ fun Timeline(state: ProtoState, modifier: Modifier = Modifier) {
                 while (mv <= 4400) {
                     val y = g.vy(mv.toFloat())
                     drawLine(grid, Offset(g.left, y), Offset(g.right, y), hair / 2)
-                    if ((mv / 100) % 2 == 0) {
-                        textAt(tm, if (mv == 4400) "4.4 V" else f1(mv / 1000f), g.left - 4.dp.toPx(), y, small, 1f, 0.5f)
-                    }
+                    textAt(tm, if (mv == 4400) "4.4 V" else f1(mv / 1000f), g.left - 4.dp.toPx(), y, small, 1f, 0.5f)
                     mv += 100
                 }
                 for (dc in listOf(300, 350, 400, 450)) {

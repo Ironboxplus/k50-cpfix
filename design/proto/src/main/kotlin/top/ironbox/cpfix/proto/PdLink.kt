@@ -250,9 +250,11 @@ private fun VxIPlane(state: ProtoState) {
                         val l = tm.measure("5 V 直充 · " + f1(bus / 1000f) + " V", TextStyle(fontSize = 10.sp, fontWeight = FontWeight.Medium, color = cs.surface))
                         val w = l.size.width + 10.dp.toPx()
                         val h = l.size.height + 4.dp.toPx()
-                        val lx = c.x - 13.dp.toPx() - w
-                        drawRoundRect(buck, Offset(lx, y5 - h / 2), Size(w, h), CornerRadius(h / 2))
-                        drawText(l, topLeft = Offset(lx + 5.dp.toPx(), y5 - l.size.height / 2f))
+                        // above the line, clear of the FFC switch below it
+                        val lx = c.x - 6.dp.toPx() - w
+                        val ly = y5 - 4.dp.toPx() - h
+                        drawRoundRect(buck, Offset(lx, ly), Size(w, h), CornerRadius(h / 2))
+                        drawText(l, topLeft = Offset(lx + 5.dp.toPx(), ly + 2.dp.toPx()))
                     }
                 }
             }
