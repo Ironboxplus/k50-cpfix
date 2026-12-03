@@ -157,6 +157,15 @@ class ScreenshotTest {
     }
 
     @Test
+    fun knob_lifted_look() {
+        val state = show(fullPage = false)
+        compose.onNodeWithTag("sec_timeline").performScrollTo()
+        state.lifted = "batt_temp_hi"
+        compose.waitForIdle()
+        compose.onNodeWithTag("sec_timeline").captureRoboImage(out("04c_knob_lifted_look"))
+    }
+
+    @Test
     @Config(qualifiers = TALL)
     fun fv_ceiling_dragged() {
         val state = show()
