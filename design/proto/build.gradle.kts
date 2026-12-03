@@ -31,7 +31,7 @@ android {
 
     sourceSets["main"].apply {
         // parameter table and parsers shared with the real app (pure Kotlin, no root access)
-        kotlin.srcDir(layout.buildDirectory.dir("generated/shared"))
+        kotlin.srcDir(layout.buildDirectory.dir("generated/shared").get().asFile)
         assets.srcDir("../data")
     }
 
