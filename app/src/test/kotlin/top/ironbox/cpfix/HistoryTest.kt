@@ -10,7 +10,7 @@ class HistoryTest {
     private val text = """
         # cpfix history v1 now_ms=385200000 n=3 cap=1800
         # t_ms src state en vbus mvbus mibus sibus tibus vbat ibat soc tbat fcc req_mv req_ma temp thermal sr_tol sr_exit hr sl_mode sl_holds sl_probes
-        385144072 1 3 3 4430 8962 640 610 1250 4420 1810 68 335 2600 9422 1750 338 1 0 0 3 0 6 12
+        385144072 1 3 3 32767 8962 640 610 1250 4420 -1810 68 335 2600 9422 1750 338 1 0 0 3 0 6 12
         385200000 2 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 335 1 0 0 3 0 6 12
     """.trimIndent()
 
@@ -22,7 +22,8 @@ class HistoryTest {
         assertEquals(1810, s.ibatMa)
         assertEquals(68, s.soc)
         assertEquals(338, s.tempDc)
-        assertEquals(4430, s.vbusMv)
+        // the kernel clamps vbus to 16 bits; 32767 is not a voltage
+        assertNull(s.vbusMv)
         assertEquals(8962, s.cpmVbusMv)
         assertEquals(640, s.cpmIbusMa)
         assertEquals(610, s.cpsIbusMa)
@@ -80,9 +81,13 @@ class HistoryTest {
     }
 
     @Test
-    fun ibatMappingIsOneFunction() {
-        assertEquals(1810, historyIbatMa(1810))
-        assertEquals(-250, historyIbatMa(-250))
+    fun ibatIsNegativeWhileChargingLikeCurrentNow() {
+        // device 12-04, 17 W charge: battery/current_now -3854000 µA, history ibat -3779
+        assertEquals(3779, historyIbatMa(-3779))
+        // charger online but the battery feeds the phone (pumps starting, buck off)
+        assertEquals(-987, historyIbatMa(987))
+        val live = liveSample(mapOf("${Paths.BATTERY}/current_now" to "-3854000"), t = 0.0)
+        assertEquals(3854, live.ibatMa)
     }
 
     private fun row(t: Int, tol: Int, exit: Int, hr: Int, holds: Int = 0, probes: Int = 0) =

@@ -14,10 +14,11 @@ package top.ironbox.cpfix
 const val HISTORY_FIELDS = 24
 
 /**
- * Battery current in mA, positive while charging, from the node's `ibat` column. The sign and scale
- * of that column are not verified on the device yet: this is the one place to flip them.
+ * Battery current in mA, positive while charging, from the node's `ibat` column. The column is in mA
+ * and negative while charging, like battery/current_now (checked on the device 12-04 during a 17 W
+ * charge: current_now -3854000 µA, history ibat -3779).
  */
-fun historyIbatMa(raw: Int): Int = raw
+fun historyIbatMa(raw: Int): Int = -raw
 
 /** Window of the soft-reset budget (softreset window_ms on the device: 120 s). */
 private const val SR_WINDOW_S = 120.0
@@ -52,7 +53,8 @@ fun parseHistory(text: String, nowS: Double): List<Sample> {
     return withSoftResetWindow(out)
 }
 
-private fun known(v: Int): Int? = if (v == -1) null else v
+/** -1 is "not known"; ±32767 is a value the kernel clamped to 16 bits (vbus reads 32767), not a reading. */
+private fun known(v: Int): Int? = if (v == -1 || v >= 32767 || v <= -32767) null else v
 
 private fun historySample(v: IntArray, t: Double): Sample {
     val state = v[2]
