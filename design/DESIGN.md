@@ -21,7 +21,7 @@ Roborazzi 渲染（本机不编译）。
 | 电池温度与温控迟滞带 | cpfix batt_temp；参数 batt_temp_lo/hi；thermal_active | 次主角 |
 | 电流随时间、各上限线 | ibat 时间序列；fcc_effective；thermal_override_ma；fcc_cap_ma | 次主角 |
 | 电池电压与电压上限 | vbat；fv_effective；fv_ceiling_mv、fv_drop_max_mv；进泵线 fv − entry_vbat_margin_mv | 次要 |
-| PD 链路健康 | softreset（limit、in_window、tolerated、exits）、pd_recovery（hard_resets、attempts…）、tcpc_rx（fast、works…） | 次要（出问题时变主角） |
+| PD 链路健康 | softreset（limit、in_window、tolerated、exits）、pd_recovery（reattaches、attempts…）、tcpc_rx（fast、works…） | 次要（出问题时变主角） |
 | 两泵均衡 | cp_master/slave IBUS | 次要 |
 | 补丁点、版本、日志 | /sys/kernel/cpfix/patches、version；cpfix.log | 很少 |
 
@@ -43,7 +43,7 @@ Roborazzi 渲染（本机不编译）。
 | ffc_any_pps | 充电器节点 | 任意 PPS 头开 FFC |
 | hvchg_icl_ma | 充电器节点（只在 QC 头时有意义） | QC2 9 V 输入电流 |
 | sreset_limit | PD 链路：120 s 内的软复位额度 | 第 N 次才按原厂退出；0 = 原厂 |
-| pd_recovery | PD 链路 | PD 掉线 10 s 后发一次 Hard Reset |
+| pd_recovery | PD 链路 | PD 掉线 10 s 后做一次 Type-C 重新连接（0.2.42 起；之前是 Hard Reset） |
 | tcpc_rx_fast | PD 链路 | 快速接收 PD 消息 |
 
 ## 采样代价

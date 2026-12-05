@@ -2,7 +2,7 @@ package top.ironbox.cpfix
 
 /*
  * The events the page offers for looking back: pump on/off changes with the reason the pumps stopped,
- * and the counted events of the history node (soft and hard resets, charger limit). Pure Kotlin.
+ * and the counted events of the history node (soft resets, PD re-attaches, charger limit). Pure Kotlin.
  */
 
 /** One event at sample [index] (time [t], seconds). [reason] is the short why, null when there is none. */
@@ -22,7 +22,7 @@ private fun counterChip(e: ChargeEvent, t: Double): EventChip {
     return when (e.kind) {
         EventKind.SOFT_RESET_TOLERATED -> EventChip(e.index, t, "软复位$times", "已容忍")
         EventKind.SOFT_RESET_EXIT -> EventChip(e.index, t, "软复位$times", "退出快充", critical = true)
-        EventKind.HARD_RESET -> EventChip(e.index, t, "硬复位$times", critical = true)
+        EventKind.REATTACH -> EventChip(e.index, t, "自动重连$times", "PD 掉线", critical = true)
         EventKind.SOURCE_HOLD -> EventChip(e.index, t, "充电器限流$times")
         EventKind.SOURCE_PROBE -> EventChip(e.index, t, "充电器限流$times", "重新试探")
     }

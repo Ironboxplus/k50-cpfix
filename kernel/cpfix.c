@@ -41,13 +41,13 @@ void set_soft_reset_status(int status);
 
 /* tcpc_class exports, prototypes as tcpm.h declares them; CRCs in device/tcpc_class.symvers */
 struct tcpc_device;
-struct tcp_dpm_event_cb_data;
 struct tcpc_device *tcpc_dev_get_by_name(const char *name);
 uint8_t tcpm_inquire_typec_attach_state(struct tcpc_device *tcpc);
 uint8_t tcpm_inquire_pd_pe_ready(struct tcpc_device *tcpc);
 bool tcpm_inquire_pd_connected(struct tcpc_device *tcpc);
 uint8_t tcpm_inquire_pd_state_curr(struct tcpc_device *tcpc);
-int tcpm_dpm_pd_hard_reset(struct tcpc_device *tcpc, const struct tcp_dpm_event_cb_data *cb_data);
+/* Type-C ErrorRecovery under the typec lock (CC open, 25 ms timer); returns 0 */
+int tcpm_typec_error_recovery(struct tcpc_device *tcpc);
 
 /* Set once by the poll (process context); the P11c probe reads it with READ_ONCE.
  * tcpc_dev_get_by_name keeps a device reference, as for mtk_pd_adapter; never dropped. */

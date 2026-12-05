@@ -382,7 +382,7 @@ static void test_sreset_20261130(void)
 }
 
 /* Poll the backstop every 2 s from t0 to t1 with fixed inputs; returns the number
- * of hard resets and the time of the first one in *first (0 if none). */
+ * of re-attaches and the time of the first one in *first (0 if none). */
 static int pdr_run(struct cpfix_pdr *s, int on, int apdo, enum cpfix_pdr_link link, int pumps_off,
 		   unsigned int t0, unsigned int t1, unsigned int *first)
 {
@@ -392,7 +392,7 @@ static int pdr_run(struct cpfix_pdr *s, int on, int apdo, enum cpfix_pdr_link li
 	if (first)
 		*first = 0;
 	for (t = t0; t - t0 <= t1 - t0; t += 2000)
-		if (cpfix_pdr_step(s, on, apdo, link, pumps_off, t) == CP_PDR_HARD_RESET) {
+		if (cpfix_pdr_step(s, on, apdo, link, pumps_off, t) == CP_PDR_REATTACH) {
 			if (first && !n)
 				*first = t;
 			n++;
@@ -403,12 +403,15 @@ static int pdr_run(struct cpfix_pdr *s, int on, int apdo, enum cpfix_pdr_link li
 /*
  * PD recovery backstop. Event B (tests/fixtures/logs/event_b.txt): "pd state = 2"
  * (TYPEC_ONLY_SNK) at 361.022631, both pumps disabled at 359.231, pd_type 4 earlier
- * in the connection; the source never answered again until replug.
+ * in the connection; the source never answered again until replug. 2026-12-06
+ * (output/hist/dmesg_1206_033816.txt on the dev machine): soft reset 562213.127,
+ * "TYPE-C Only Charger!" 562214.566; DPM hard resets at 562223.6 and 562524.0 both
+ * returned 25 with VBUS never leaving 5 V. A replug always restored PD.
  */
 static void test_pdr(void)
 {
 	struct cpfix_pdr s = { 0 };
-	unsigned int first, t, last, gaps_ok = 1;
+	unsigned int first, t, last, gaps_ok = 1, lost_at;
 	int n, i;
 
 	EQ(cpfix_pdr_link(CPFIX_TYPEC_ATTACHED_SNK, 0), CP_PDR_LOST, "attached sink, PE not ready");
@@ -416,30 +419,77 @@ static void test_pdr(void)
 	EQ(cpfix_pdr_link(0, 0), CP_PDR_GONE, "unattached");
 	EQ(cpfix_pdr_link(2, 0), CP_PDR_GONE, "attached as source");
 
-	/* Event B: first hard reset 10 s after the poll that first saw PE not ready */
+	/* Event B: first re-attach 10 s after the poll that first saw PE not ready */
 	n = pdr_run(&s, 1, 1, CP_PDR_LOST, 1, 362000, 372000, &first);
-	EQ(n, 1, "Event B: one hard reset");
+	EQ(n, 1, "Event B: one re-attach");
 	EQ(first, 372000, "Event B: after 10 s of PE not ready");
-	/* PE ready again 30 s later (2026-11-23 manual pd_test=5 on this charger) */
+	/* the slow case: PE ready again only 30 s later */
 	pdr_run(&s, 1, 1, CP_PDR_LOST, 1, 374000, 400000, 0);
 	EQ(cpfix_pdr_step(&s, 1, 1, CP_PDR_READY, 0, 402000), CP_PDR_NONE, "restored");
 	EQ(s.restored, 1, "restoration counted");
-	EQ(s.last_restore_ms, 30000, "hard reset to PE ready");
+	EQ(s.last_restore_ms, 30000, "re-attach to PE ready");
 	EQ(s.pending, 0, "nothing pending");
 	EQ(pdr_run(&s, 1, 1, CP_PDR_READY, 0, 404000, 7600000, 0), 0, "healthy PD: no action for 2 h");
+
+	/* 12-06: the re-attach detaches (S14 counts it, cpfix_pdr_poll calls new_connection),
+	 * the port is unattached for a moment, then a fresh attach brings PD back */
+	s = (struct cpfix_pdr){ 0 };
+	n = pdr_run(&s, 1, 1, CP_PDR_LOST, 1, 562214000U, 562224000U, &first);
+	EQ(n, 1, "12-06: one re-attach");
+	EQ(first, 562224000U, "12-06: 10 s after TYPE-C only");
+	cpfix_pdr_new_connection(&s);		/* the detach it makes */
+	EQ(s.pending, 1, "own detach: the result is still awaited");
+	EQ(s.attempts, 1, "own detach: same charger, the attempt still counts");
+	EQ(cpfix_pdr_step(&s, 1, 0, CP_PDR_GONE, 1, 562226000U), CP_PDR_NONE, "unattached: nothing");
+	EQ(cpfix_pdr_step(&s, 1, 1, CP_PDR_READY, 1, 562228000U), CP_PDR_NONE, "fresh contract");
+	EQ(s.restored, 1, "12-06: restored by the re-attach");
+	EQ(s.last_restore_ms, 4000, "12-06: re-attach to PE ready");
+	EQ(s.reattaches, 1, "12-06: one action counted");
+
+	/* PD comes back after every re-attach but is lost again a minute later: the attempts
+	 * survive the detaches they cause, so 3 at 5 min, then 1 per 30 min */
+	s = (struct cpfix_pdr){ 0 };
+	n = 0; last = 0; lost_at = 0;
+	for (t = 0; t <= 3 * 3600000U; t += 2000) {
+		enum cpfix_pdr_link link = t >= lost_at ? CP_PDR_LOST : CP_PDR_READY;
+
+		if (n && t - last < 4000)
+			link = CP_PDR_GONE;		/* re-attaching */
+		if (cpfix_pdr_step(&s, 1, 1, link, 1, t) == CP_PDR_REATTACH) {
+			if (n && t - last < (n < CPFIX_PDR_CAP ? CPFIX_PDR_GAP_MS : CPFIX_PDR_SLOW_GAP_MS))
+				gaps_ok = 0;
+			cpfix_pdr_new_connection(&s);
+			last = t;
+			lost_at = t + 64000;		/* ready at +4 s, lost again at +64 s */
+			n++;
+		}
+	}
+	EQ(gaps_ok, 1, "lost again and again: spacing as for one connection");
+	EQ(n, 3 + (3 * 3600000 - 10000 - 2 * 300000) / 1800000, "lost again and again: 3 fast + slow ones");
+	EQ(s.restored, (unsigned long)n, "lost again and again: every re-attach restored PD");
+	EQ(s.not_restored, 0, "lost again and again: none timed out");
+
+	/* the re-attach does not bring PD back: after its detach the PDM never sees pd_type 4
+	 * again (apdo_seen 0, the PE is not read), so nothing more until a real replug */
+	s = (struct cpfix_pdr){ 0 };
+	EQ(pdr_run(&s, 1, 1, CP_PDR_LOST, 1, 0, 10000, 0), 1, "no PD after it: the first one");
+	cpfix_pdr_new_connection(&s);
+	EQ(pdr_run(&s, 1, 0, CP_PDR_GONE, 1, 12000, 7200000, 0), 0, "no PD after it: no more for 2 h");
+	EQ(s.not_restored, 1, "no PD after it: timed out once");
+	EQ(s.pending, 0, "no PD after it: nothing pending");
 
 	/* persistence: 9.99 s of PE not ready is not enough; a ready sample restarts it */
 	s = (struct cpfix_pdr){ 0 };
 	EQ(pdr_run(&s, 1, 1, CP_PDR_LOST, 1, 1000, 9000, 0), 0, "8 s: wait");
 	EQ(cpfix_pdr_step(&s, 1, 1, CP_PDR_READY, 1, 10999), CP_PDR_NONE, "ready in between");
 	EQ(pdr_run(&s, 1, 1, CP_PDR_LOST, 1, 12000, 20000, 0), 0, "streak restarted");
-	EQ(cpfix_pdr_step(&s, 1, 1, CP_PDR_LOST, 1, 22000), CP_PDR_HARD_RESET, "10 s after restart");
+	EQ(cpfix_pdr_step(&s, 1, 1, CP_PDR_LOST, 1, 22000), CP_PDR_REATTACH, "10 s after restart");
 
 	/* the source never answers: 3 per connection 5 min apart, then 1 per 30 min */
 	s = (struct cpfix_pdr){ 0 };
 	n = 0; last = 0;
 	for (t = 0; t <= 3 * 3600000U; t += 2000)
-		if (cpfix_pdr_step(&s, 1, 1, CP_PDR_LOST, 1, t) == CP_PDR_HARD_RESET) {
+		if (cpfix_pdr_step(&s, 1, 1, CP_PDR_LOST, 1, t) == CP_PDR_REATTACH) {
 			if (n && t - last < (n < CPFIX_PDR_CAP ? CPFIX_PDR_GAP_MS : CPFIX_PDR_SLOW_GAP_MS))
 				gaps_ok = 0;
 			if (n == 2)
@@ -460,7 +510,7 @@ static void test_pdr(void)
 	EQ(s.lost, 0, "streak reset on detach");
 	EQ(pdr_run(&s, 1, 1, CP_PDR_LOST, 1, last + 12000, last + CPFIX_PDR_GAP_MS - 2000, 0), 0,
 	   "spacing kept across detach");
-	EQ(cpfix_pdr_step(&s, 1, 1, CP_PDR_LOST, 1, last + CPFIX_PDR_GAP_MS), CP_PDR_HARD_RESET,
+	EQ(cpfix_pdr_step(&s, 1, 1, CP_PDR_LOST, 1, last + CPFIX_PDR_GAP_MS), CP_PDR_REATTACH,
 	   "5 min after the last one");
 
 	/* jiffies_to_msecs wraps */
@@ -576,12 +626,12 @@ static void test_poll(void)
 	for (t = 360000; t <= 400000; t += 2000) {
 		watch = cpfix_pdr_watch(CPFIX_TYPEC_ATTACHED_SNK, 1);
 		if (cpfix_pdr_step(&s, 1, 1, watch ? cpfix_pdr_link(CPFIX_TYPEC_ATTACHED_SNK, t < 361022) :
-				   CP_PDR_GONE, 1, t) == CP_PDR_HARD_RESET && !n++)
+				   CP_PDR_GONE, 1, t) == CP_PDR_REATTACH && !n++)
 			first = t;
 		if (!cpfix_poll_keep(1, 1, 1))
 			break;
 	}
-	EQ(n, 1, "Event B still gets one hard reset");
+	EQ(n, 1, "Event B still gets one re-attach");
 	EQ(first, 372000, "at the same time as with the 0.2.35 poll");
 
 	/* attached but never PPS: polled (temperature), the PE never read, no action */
@@ -589,8 +639,8 @@ static void test_poll(void)
 	n = 0;
 	for (t = 0; t < 600000; t += 2000)
 		n += cpfix_pdr_step(&s, 1, 0, cpfix_pdr_watch(CPFIX_TYPEC_ATTACHED_SNK, 0) ?
-				    CP_PDR_LOST : CP_PDR_GONE, 1, t) == CP_PDR_HARD_RESET;
-	EQ(n, 0, "non-PPS charger: no hard reset");
+				    CP_PDR_LOST : CP_PDR_GONE, 1, t) == CP_PDR_REATTACH;
+	EQ(n, 0, "non-PPS charger: no re-attach");
 	EQ(s.lost, 0, "non-PPS charger: no PE-lost streak");
 }
 

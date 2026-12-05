@@ -588,3 +588,54 @@ p=0.004），1.62 A 时软复位后硬复位、PD 死到拔出。说明此寄存
   加载照常成功、自动置 0（R1 仍检查 ready）。0.2.37 电流跟随保留：验证会话是两者同时开的。
 - 未动：父中断 → pd_evt 的 GM30 + MFD 段（约 1.4–2.2 ms），尾部 POWER_STATUS / MTST1 读。
 - 回退：`echo 0 > /sys/module/cpfix/parameters/tcpc_rx_fast`，或在 App 里关，写入 cpfix.conf 后开机也保持关。
+
+## 15. PD 恢复改为 Type-C 重新连接（0.2.42，`pd_recovery` 仍是 0/1 开关，默认开）
+
+### 15.1 依据（2026-12-06 03:3x 现场，0.2.41，2dcf/657b 头，`output/hist/dmesg_1206_033816.txt`、`dmesg_hr2.txt`）
+
+- 562209.299、562213.122：`Repeat msg C:3:7` + RX_OVERFLOW（头没收到 GoodCRC 而重发，撞满缓冲，14.1 的机制，
+  请求 8682 mV / 2276 mA，≥2 A）。562213.127 头发 Soft_Reset（`pd_set_cap_xm` ret 12，P11 tolerated）。
+- 软复位握手里头连发 src_cap / soft_reset：手机两次 `Discard`、第二次 RX_OVERFLOW → PE 走
+  SEND_SRESET_STANDBY → SNK_SEND_SRESET → SNK_HRESET；`HResetFailed` ×3（总线被头占着）→ .149 `HardResetAlert`
+  （收到头的 Hard Reset），`FaultAlert=0x20`（auto discharge failed）。
+- 之后 `ps_change` 一直是 2：VBUS 从未掉到 0（PDM 读到 ~5.15 V），SNK_DISC 等 470 ms 没有 src_cap → 再硬复位，
+  共 3 次 → 562214.566 `SRC NoResp` / `TYPE-C Only Charger!`，pd state 2。PDM 每 ~18 s 请求一次，ret 25。
+- 后备硬复位 562223.6、562524.0：`hard_reset_done` 发出成功，VBUS 照旧不动，只等一个 470 ms 窗口（次数已用完）
+  就 NoResp，`tcpm_dpm_pd_hard_reset` 返回 25。0.2.41 加载以来后备 5 次 0 次恢复；连同 11-30、12-03 共 10 次以上
+  0 次恢复。每次都是拔插后恢复。
+
+### 15.2 动作
+
+- `tcpm_typec_error_recovery(tcpc)`（tcpc_class +0xc7a4，EXPORT_SYMBOL，CRC 0xd6ee591c，已加入
+  `device/tcpc_class.symvers`，CI `--exports` 核对）：拿 typec 锁；typec_state（tcpc+0x2500）已是 1
+  （ErrorRecovery）则不动；否则 `typec_cc_open_entry(tcpc, 1)`（反汇编所见：记新状态、停 35/36 号计时器、关 VCONN、排一个通知工作、
+  `tcpci_source_vbus` / `tcpci_report_power_control`、开 39 号计时器），
+  复位 typec 计时器 50–57，开 TYPEC_TIMER_ERROR_RECOVERY（47 号，`tcpc_timer_timeout[47]` = 25000 µs，
+  即 Type-C 规范 tErrorRecovery 下限）；返回 0。到时进入未连接，重新识别 Rp → 全新 Attached.SNK、PD 从头协商。
+  不等 PE，不阻塞；在工作项里调用，不持 cp_pdr_lock（断开会通知 power_supply）。
+- `tcpm_dpm_pd_error_recovery` 不用：先投 DPM 事件 40，PD 未连接时（这里的情况）才走同一段 typec 代码。
+- 触发条件与 9.2 相同：`enable && pd_recovery`、本次连接见过 pd_type 4、两泵关、PE 未就绪 ≥10 s、
+  无待确认、距上次 ≥5 min（前 3 次）/ 30 min。
+- 重新连接本身会让 S14 计一次拔出：待确认期间的拔出视为自己造成的，不清"本次连接"次数、不清待确认；
+  60 s 内 PE 就绪（需要 PDM 再次看到 pd_type 4）记 restored。若重连后头不再给 PPS，apdo_seen 被拔出清零，
+  后备不再动作，直到真正重插。PD 每次恢复后又掉线时，次数照样累计，3 次后退到 30 min 一次。
+- 代价：约 1–2 s 没有 VBUS（电池供电），系统当作一次拔插（充电提示），连着电脑时 USB 重新枚举。
+
+### 15.3 状态与 App
+
+- `/sys/kernel/cpfix/pd_recovery`：`hard_resets=` 改名 `reattaches=`；`last_ret` 为 error recovery 的返回值（恒 0）。
+- history 的 `hr` 列记 reattaches（0.2.41 及以前是后备硬复位次数）。
+- App：事件"自动重连 · PD 掉线"，PD 链路行"自动重连 N 次"，设置项说明改为断开重连。
+
+### 15.4 测试
+
+- `test_pdr`：12-06 时间线（TYPE-C only 后 10 s 重连、自己的拔出保留待确认和次数、4 s 后恢复）；每次恢复后
+  1 min 又掉线 3 h（3 次 5 min、之后 30 min，全部 restored）；重连后无 PD（apdo_seen 0）2 h 只 1 次；
+  原有持续性、回绕、负对照不变。`test_guard_backstop` 同步改名。
+
+### 15.5 验收（待真机）
+
+- 下次掉线：dmesg `pd_recovery: … re-attach 1 of this connection`、`re-attach (Type-C error recovery) returned 0`，
+  随后 `TCPC-TYPEC` 出现 ErrorRecovery/Unattached → AttachWait.SNK → Attached.SNK，PE_READY、pd state 8，
+  PDM 重新 ENTRY → TUNE；`pd_recovery` 中 restored +1。
+- 回退：`echo 0 > /sys/module/cpfix/parameters/pd_recovery`（App 里关、写入 cpfix.conf）。

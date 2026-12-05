@@ -383,7 +383,7 @@ fun Timeline(state: PageState, modifier: Modifier = Modifier) {
                     when (ev.kind) {
                         EventKind.SOFT_RESET_TOLERATED -> drawCircle(ink2, r, c, style = Stroke(hair * 1.3f))
                         EventKind.SOFT_RESET_EXIT -> drawCircle(id.critical, r, c)
-                        EventKind.HARD_RESET -> drawRect(id.critical, Offset(x - r, markY - r), Size(2 * r, 2 * r))
+                        EventKind.REATTACH -> drawRect(id.critical, Offset(x - r, markY - r), Size(2 * r, 2 * r))
                         EventKind.SOURCE_HOLD -> drawCircle(id.warn, r, c)
                         EventKind.SOURCE_PROBE -> drawCircle(id.warn, r, c, style = Stroke(hair * 1.3f))
                     }

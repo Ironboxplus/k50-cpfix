@@ -129,28 +129,32 @@ static inline int cpfix_p11_tolerate(int on, int limit, int adapter_ret,
 }
 
 /*
- * PD recovery backstop (device/pd-softreset.md section 9). After Event B the
- * source no longer answers, TCPM reports TYPEC_ONLY_SNK and the policy engine
- * stays not ready until replug. A DPM Hard Reset, the request `echo 5 > pd_test`
- * makes, restarted PD on this charger. Values verified in tcpc_class:
- * typec_attach_name[1] = "SINK" (TYPEC_ATTACHED_SNK); pe_ready is the byte
- * tcpm_check_pd_attached turns into TCPM_ERROR_PE_NOT_READY (-19).
+ * PD recovery backstop (device/pd-softreset.md sections 9 and 15). After a soft
+ * reset this charger ends in a Hard Reset it does not survive: VBUS stays at 5 V,
+ * no Source_Capabilities follow, TCPM reports TYPEC_ONLY_SNK and the policy engine
+ * stays not ready until replug. Further hard resets never helped (0 of 10+ on the
+ * device, 0.2.35-0.2.41); a replug always did. Since 0.2.42 the action is the
+ * replug in software: Type-C ErrorRecovery (tcpm_typec_error_recovery, CC open
+ * for TYPEC_TIMER_ERROR_RECOVERY = 25 ms, then unattached and a fresh attach).
+ * Values verified in tcpc_class: typec_attach_name[1] = "SINK"
+ * (TYPEC_ATTACHED_SNK); pe_ready is the byte tcpm_check_pd_attached turns into
+ * TCPM_ERROR_PE_NOT_READY (-19).
  */
 #define CPFIX_TYPEC_ATTACHED_SNK 1
 #define CPFIX_PDR_LOST_MS 10000U	/* PE not ready this long before acting */
 #define CPFIX_PDR_WINDOW_MS 60000U	/* PE ready again within this: restored */
-#define CPFIX_PDR_GAP_MS 300000U	/* between two hard resets, kept across detach */
+#define CPFIX_PDR_GAP_MS 300000U	/* between two re-attaches, kept across detach */
 #define CPFIX_PDR_CAP 3			/* per connection at CPFIX_PDR_GAP_MS ... */
 #define CPFIX_PDR_SLOW_GAP_MS 1800000U	/* ... then one per 30 min */
 
 enum cpfix_pdr_link { CP_PDR_GONE, CP_PDR_READY, CP_PDR_LOST };
-enum cpfix_pdr_action { CP_PDR_NONE, CP_PDR_HARD_RESET };
+enum cpfix_pdr_action { CP_PDR_NONE, CP_PDR_REATTACH };
 
 struct cpfix_pdr {
 	int lost, pending, attempts, have_last;
 	unsigned int lost_since, pending_since, last_ms;	/* ms, wrapping */
-	unsigned int last_restore_ms;	/* hard reset to PE ready, last success */
-	unsigned long hard_resets, restored, not_restored;
+	unsigned int last_restore_ms;	/* re-attach to PE ready, last success */
+	unsigned long reattaches, restored, not_restored;
 };
 
 static inline enum cpfix_pdr_link cpfix_pdr_link(int attach, int pe_ready)
@@ -232,12 +236,18 @@ static inline int cpfix_pdr_watch(int attach, int apdo_seen)
 	return attach == CPFIX_TYPEC_ATTACHED_SNK && apdo_seen;
 }
 
-/* S14 saw a detach: the next attach is a new connection with its own cap.
- * The time of the last hard reset is kept, so the 5 min spacing still holds. */
+/*
+ * S14 saw a detach: the next attach is a new connection with its own cap. The time of
+ * the last re-attach is kept, so the 5 min spacing still holds. A detach while a
+ * re-attach is pending is the one it makes (same charger): the result is still awaited
+ * and the attempts keep counting, so a charger that loses PD again and again after
+ * each re-attach still falls back to one per 30 min.
+ */
 static inline void cpfix_pdr_new_connection(struct cpfix_pdr *s)
 {
 	s->lost = 0;
-	s->pending = 0;
+	if (s->pending)
+		return;
 	s->attempts = 0;
 }
 
@@ -276,8 +286,8 @@ cpfix_pdr_step(struct cpfix_pdr *s, int on, int apdo_seen, enum cpfix_pdr_link l
 	s->last_ms = now_ms;
 	s->pending = 1;
 	s->pending_since = now_ms;
-	s->hard_resets++;
-	return CP_PDR_HARD_RESET;
+	s->reattaches++;
+	return CP_PDR_REATTACH;
 }
 
 /*

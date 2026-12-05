@@ -39,12 +39,12 @@ class MergeTest {
             nowS = 500.0,
         )
         val live = listOf(
-            Sample(t = 500.5, status = mapOf(Status.PD_RECOVERY to mapOf("hard_resets" to "3"))),
-            Sample(t = 501.5, status = mapOf(Status.PD_RECOVERY to mapOf("hard_resets" to "4"))),
+            Sample(t = 500.5, status = mapOf(Status.PD_RECOVERY to mapOf("reattaches" to "3"))),
+            Sample(t = 501.5, status = mapOf(Status.PD_RECOVERY to mapOf("reattaches" to "4"))),
         )
         val m = mergeSamples(h, live)
         assertEquals(listOf(499.0, 500.5, 501.5), m.map { it.t })
-        val ev = counterEvents(m).filter { it.kind == EventKind.HARD_RESET }
+        val ev = counterEvents(m).filter { it.kind == EventKind.REATTACH }
         assertEquals(1, ev.size)
         assertEquals(2, ev[0].index)
     }

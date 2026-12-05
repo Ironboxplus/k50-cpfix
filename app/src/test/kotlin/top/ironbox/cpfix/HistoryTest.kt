@@ -32,7 +32,7 @@ class HistoryTest {
         assertEquals(1750, s.reqIbusMa)
         assertEquals(1, s.thermalActive)
         assertTrue(s.pumpsOn)
-        assertEquals(3, s.counter(Status.PD_RECOVERY, "hard_resets"))
+        assertEquals(3, s.counter(Status.PD_RECOVERY, "reattaches"))
         assertEquals(6, s.counter(Status.SOURCE_LIMIT, "holds"))
         assertEquals(12, s.counter(Status.SOURCE_LIMIT, "probes"))
         assertEquals("0", s.status[Status.SOURCE_LIMIT]?.get("hold"))
@@ -105,11 +105,11 @@ class HistoryTest {
         // 65534 -> 65535 -> 1: one, then two (wrapping through 0)
         assertEquals(3, count(EventKind.SOFT_RESET_TOLERATED))
         assertEquals(1, count(EventKind.SOFT_RESET_EXIT))
-        assertEquals(1, count(EventKind.HARD_RESET))
+        assertEquals(1, count(EventKind.REATTACH))
         assertEquals(1, count(EventKind.SOURCE_HOLD))
         assertEquals(1, count(EventKind.SOURCE_PROBE))
-        // the hard reset is attached to the record where the counter moved
-        assertEquals(3, ev.single { it.kind == EventKind.HARD_RESET }.index)
+        // the re-attach is attached to the record where the counter moved
+        assertEquals(3, ev.single { it.kind == EventKind.REATTACH }.index)
         val soft = ev.filter { it.kind == EventKind.SOFT_RESET_TOLERATED || it.kind == EventKind.SOFT_RESET_EXIT }
         assertEquals(listOf(1, 2, 2), soft.map { it.index })
     }

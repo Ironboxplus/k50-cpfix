@@ -19,7 +19,8 @@
  *   # t_ms src state en vbus mvbus mibus sibus tibus vbat ibat soc tbat fcc req_mv req_ma
  *     temp thermal sr_tol sr_exit hr sl_mode sl_holds sl_probes
  * src 1 = PDM cycle, 2 = poll; en bit0 master pump, bit1 slave; temp 0.1 degC (cpfix);
- * counters are cumulative since load (mod 65536), the app takes differences.
+ * counters are cumulative since load (mod 65536), the app takes differences. hr: the
+ * backstop's recovery actions (pd_recovery reattaches since 0.2.42, hard resets before).
  */
 #include <linux/vmalloc.h>
 
@@ -61,7 +62,7 @@ static void cpfix_hist_common(struct cpfix_hist_rec *r)
 	r->thermal = cpfix_thermal_now();
 	r->sr_tol = (u16)READ_ONCE(cp_pd.tolerated);
 	r->sr_exit = (u16)READ_ONCE(cp_pd.exits);
-	r->hr = (u16)READ_ONCE(cp_pdr.s.hard_resets);
+	r->hr = (u16)READ_ONCE(cp_pdr.s.reattaches);
 	r->sl_mode = (u8)READ_ONCE(cp_sl.s.mode);
 	r->sl_holds = (u16)READ_ONCE(cp_sl.s.holds);
 	r->sl_probes = (u16)READ_ONCE(cp_sl.s.probes);

@@ -215,12 +215,12 @@ class Rules(val samples: List<Sample>) {
 
     private fun counter(i: Int, node: String, key: String): Int = samples[i].counter(node, key) ?: 0
 
-    /** A soft-reset exit or a hard reset counted around sample [e]. */
+    /** A soft-reset exit or a PD re-attach counted around sample [e]. */
     fun pdResetAt(e: Int): Boolean {
         val a = (e - 1).coerceAtLeast(0)
         val b = (e + 1).coerceAtMost(n - 1)
         return counterDelta(counter(a, Status.SOFTRESET, "exits"), counter(b, Status.SOFTRESET, "exits")) > 0 ||
-            counterDelta(counter(a, Status.PD_RECOVERY, "hard_resets"), counter(b, Status.PD_RECOVERY, "hard_resets")) > 0
+            counterDelta(counter(a, Status.PD_RECOVERY, "reattaches"), counter(b, Status.PD_RECOVERY, "reattaches")) > 0
     }
 
     fun capActive(i: Int, capMa: Int): Boolean {

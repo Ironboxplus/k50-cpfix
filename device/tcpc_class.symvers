@@ -7,3 +7,4 @@
 0xe377d3d1	tcpci_alert	tcpc_class	EXPORT_SYMBOL	
 0x6d6f407b	tcpci_lock_typec	tcpc_class	EXPORT_SYMBOL	
 0x401faf1c	tcpci_unlock_typec	tcpc_class	EXPORT_SYMBOL	
+0xd6ee591c	tcpm_typec_error_recovery	tcpc_class	EXPORT_SYMBOL	

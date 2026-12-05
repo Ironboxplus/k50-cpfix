@@ -67,7 +67,7 @@ private fun historySample(v: IntArray, t: Double): Sample {
         }
     }
     status[Status.SOFTRESET] = mapOf("tolerated" to v[18].toString(), "exits" to v[19].toString())
-    status[Status.PD_RECOVERY] = mapOf("hard_resets" to v[20].toString())
+    status[Status.PD_RECOVERY] = mapOf("reattaches" to v[20].toString())
     status[Status.SOURCE_LIMIT] = buildMap {
         put("holds", v[22].toString())
         put("probes", v[23].toString())

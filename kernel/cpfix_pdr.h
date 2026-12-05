@@ -2,10 +2,12 @@
 /*
  * Included by cpfix.c after the hooks. PD recovery backstop (cpfix_pdr_step in
  * cpfix_policy.h): when the policy engine stays not ready after a connection that
- * had a PPS contract, and both pumps are off, send one DPM Hard Reset, the request
- * mtk_pd_adapter:pd_send_hardreset and `echo 5 > pd_test` make. Process context
- * only: the inquiry runs in the 2 s poll, the blocking hard reset (up to 3.5 s in
- * tcpm_put_tcp_dpm_event_bk) in its own work item. No kprobe is involved. The
+ * had a PPS contract, and both pumps are off, re-attach the port once: Type-C
+ * ErrorRecovery through tcpm_typec_error_recovery (CC open 25 ms, the source sees a
+ * detach and drops VBUS, then a fresh attach and PD from the start), what a replug
+ * does. Process context only: the inquiry runs in the 2 s poll, the call (takes the
+ * typec mutex, does not wait for the PE) in its own work item outside cp_pdr_lock,
+ * because the detach it causes notifies power supplies. No kprobe is involved. The
  * poll stops while no charger is attached; a power_supply notifier restarts it.
  */
 
@@ -25,13 +27,13 @@ static struct {
 
 static void cpfix_pdr_work_fn(struct work_struct *work)
 {
-	int ret = tcpm_dpm_pd_hard_reset(cpfix_tcpc, NULL);
+	int ret = tcpm_typec_error_recovery(cpfix_tcpc);
 
 	mutex_lock(&cp_pdr_lock);
 	cp_pdr.last_ret = ret;
 	cp_pdr.ret_valid = true;
 	mutex_unlock(&cp_pdr_lock);
-	pr_warn("pd_recovery: hard reset returned %d\n", ret);
+	pr_warn("pd_recovery: re-attach (Type-C error recovery) returned %d\n", ret);
 }
 
 /*
@@ -92,13 +94,13 @@ static void cpfix_pdr_poll(void)
 			     watch ? cpfix_pdr_link(attach, pe_ready) : CP_PDR_GONE,
 			     cp_pdr.pumps_off, now);
 	if (cp_pdr.s.restored != restored)
-		pr_info("pd_recovery: PE ready %u ms after the hard reset\n", cp_pdr.s.last_restore_ms);
+		pr_info("pd_recovery: PE ready %u ms after the re-attach\n", cp_pdr.s.last_restore_ms);
 	if (cp_pdr.s.not_restored != not_restored)
-		pr_warn("pd_recovery: PE still not ready %u ms after the hard reset\n",
+		pr_warn("pd_recovery: PE still not ready %u ms after the re-attach\n",
 			CPFIX_PDR_WINDOW_MS);
-	if (act == CP_PDR_HARD_RESET) {
+	if (act == CP_PDR_REATTACH) {
 		pr_warn("pd_recovery: PE not ready for %u ms after a PPS contract, pumps off, "
-			"pe_state %d: hard reset %d of this connection\n",
+			"pe_state %d: re-attach %d of this connection\n",
 			now - cp_pdr.s.lost_since, cp_pdr.pe_state, cp_pdr.s.attempts);
 		queue_work(system_long_wq, &cpfix_pdr_work);
 	}
@@ -113,14 +115,14 @@ static ssize_t pd_recovery_show(struct kobject *kobj, struct kobj_attribute *att
 	mutex_lock(&cp_pdr_lock);
 	n = scnprintf(buf, PAGE_SIZE,
 		"on=%d tcpc=%d attach=%d pe_ready=%d pd_connected=%d pe_state=%d apdo_seen=%d "
-		"pumps_off=%d lost_ms=%ld attempts=%d hard_resets=%lu restored=%lu not_restored=%lu "
+		"pumps_off=%d lost_ms=%ld attempts=%d reattaches=%lu restored=%lu not_restored=%lu "
 		"pending=%d ret_valid=%d last_ret=%d last_age_ms=%ld last_restore_ms=%u sample_age_ms=%ld "
 		"polling=%d psy_notifier=%d online=%d online_known=%d\n",
 		READ_ONCE(cp_enable) && READ_ONCE(cp_pd_recovery), cpfix_tcpc != NULL,
 		cp_pdr.attach, cp_pdr.pe_ready, cp_pdr.pd_connected, cp_pdr.pe_state,
 		cp_pdr.apdo_seen, cp_pdr.pumps_off,
 		cp_pdr.s.lost ? (long)(now - cp_pdr.s.lost_since) : -1L, cp_pdr.s.attempts,
-		cp_pdr.s.hard_resets, cp_pdr.s.restored, cp_pdr.s.not_restored, cp_pdr.s.pending,
+		cp_pdr.s.reattaches, cp_pdr.s.restored, cp_pdr.s.not_restored, cp_pdr.s.pending,
 		cp_pdr.ret_valid, cp_pdr.last_ret,
 		cp_pdr.s.have_last ? (long)(now - cp_pdr.s.last_ms) : -1L, cp_pdr.s.last_restore_ms,
 		cp_pdr.sampled ? (long)jiffies_to_msecs(jiffies - cp_pdr.stamp) : -1L,

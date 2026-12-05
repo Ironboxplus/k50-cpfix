@@ -248,13 +248,13 @@ private fun VxIPlane(state: PageState) {
     }
 }
 
-/** Charger ── soft resets of the last 2 minutes ── hard resets ── phone: passive, the settings hold the switches. */
+/** Charger ── soft resets of the last 2 minutes ── PD re-attaches ── phone: passive, the settings hold the switches. */
 @Composable
 private fun HealthRow(state: PageState) {
     val id = LocalIdentity.current
     val cs = MaterialTheme.colorScheme
     val s = state.view[state.shownIndex]
-    val hardResets = s.status["pdRecovery"]?.get("hard_resets")?.toIntOrNull() ?: 0
+    val reattaches = s.status["pdRecovery"]?.get("reattaches")?.toIntOrNull() ?: 0
     val used = s.status["softreset"]?.get("in_window")?.toIntOrNull() ?: 0
     val limit = state.eff("sreset_limit")
     val lineColor = cs.outlineVariant
@@ -273,16 +273,16 @@ private fun HealthRow(state: PageState) {
         Spacer(Modifier.width(6.dp))
         SoftResetDots(used, limit)
         Spacer(Modifier.weight(1f))
-        Surface(shape = RoundedCornerShape(50), color = cs.surfaceContainerLow, modifier = Modifier.testTag("hard_resets")) {
+        Surface(shape = RoundedCornerShape(50), color = cs.surfaceContainerLow, modifier = Modifier.testTag("reattaches")) {
             Row(Modifier.padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (hardResets > 0) {
+                if (reattaches > 0) {
                     Icon(Icons.Filled.SyncProblem, contentDescription = null, tint = id.critical, modifier = Modifier.size(14.dp))
                     Spacer(Modifier.width(4.dp))
                 }
                 Text(
-                    "硬复位 $hardResets 次",
+                    "自动重连 $reattaches 次",
                     style = MaterialTheme.typography.labelMedium,
-                    color = if (hardResets > 0) cs.onSurface else cs.onSurfaceVariant,
+                    color = if (reattaches > 0) cs.onSurface else cs.onSurfaceVariant,
                 )
             }
         }

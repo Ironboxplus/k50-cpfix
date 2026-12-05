@@ -10,7 +10,7 @@ class EventsTest {
         status = mapOf(
             Status.STARTUP to mapOf("state" to if (pumps) "3" else "0"),
             Status.SOFTRESET to mapOf("tolerated" to tolerated.toString(), "exits" to exits.toString()),
-            Status.PD_RECOVERY to mapOf("hard_resets" to hard.toString()),
+            Status.PD_RECOVERY to mapOf("reattaches" to hard.toString()),
         ),
     )
 
@@ -37,7 +37,7 @@ class EventsTest {
             sample(it, pumps = true, tolerated = if (it >= 5) 1 else 0, hard = if (it >= 20) 1 else 0, exits = if (it >= 25) 1 else 0)
         }
         val c = chips(s)
-        assertEquals(listOf("软复位 · 退出快充", "硬复位", "软复位 · 已容忍"), c.map { it.text })
+        assertEquals(listOf("软复位 · 退出快充", "自动重连 · PD 掉线", "软复位 · 已容忍"), c.map { it.text })
         assertTrue(c[0].critical)
         assertTrue(c[1].critical)
         assertTrue(!c[2].critical)
@@ -46,7 +46,7 @@ class EventsTest {
     @Test
     fun onlyEventsInsideTheWindow() {
         val s = (0 until 30).map { sample(it, pumps = true, tolerated = if (it >= 5) 1 else 0, hard = if (it >= 20) 1 else 0) }
-        assertEquals(listOf("硬复位"), chips(s, since = 10.0).map { it.text })
+        assertEquals(listOf("自动重连 · PD 掉线"), chips(s, since = 10.0).map { it.text })
         assertEquals(listOf("软复位 · 已容忍"), chips(s, until = 10.0).map { it.text })
         assertTrue(chips((0 until 30).map { sample(it, pumps = true) }).isEmpty())
     }

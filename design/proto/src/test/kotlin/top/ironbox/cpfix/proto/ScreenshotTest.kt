@@ -308,7 +308,7 @@ class ScreenshotTest {
     @Config(qualifiers = TALL)
     fun many_event_chips() {
         var s = withCounter(recorded, 90, "softreset", "tolerated", 1)
-        s = withCounter(s, 120, "pdRecovery", "hard_resets", 1)
+        s = withCounter(s, 120, "pdRecovery", "reattaches", 1)
         s = withCounter(s, 150, "sourceLimit", "holds", 1)
         s = withCounter(s, 165, "softreset", "exits", 1)
         show(session = s)

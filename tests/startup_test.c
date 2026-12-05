@@ -111,7 +111,8 @@ static void test_events_20261130(void)
 /*
  * Event B with startup_guard=1 (or 0) and the PD recovery backstop running side by
  * side, 20 min from the TCPM hard reset at 359.598 s. PE not ready from 361.022 s;
- * the source answers again 30 s after a DPM hard reset (2026-11-23 observation).
+ * the source answers again 30 s after the backstop's re-attach (the slow case; a
+ * fresh attach usually has a contract within a few seconds).
  * The PDM retries INIT_VBUS once per cycle; the guard recovers each failed request
  * with its 2/5/15 s backoff, without the guard the vendor EXIT loop repeats every
  * 2.6 s with the pumps off. The two must not fight: the backstop acts only with
@@ -124,7 +125,7 @@ static void guard_backstop_run(int guard, unsigned int *hr_at, int *recoveries, 
 	struct cpfix_start_sample s;
 	unsigned int t, t_lost = 361022, ready_at = 0, next_cycle = 360784, end = 359598 + 1200000;
 	unsigned int req_t = 0;
-	int failures = 0, failed = 0, enabled = 0, cycles_ready = 0, hard_resets = 0, pe_ready;
+	int failures = 0, failed = 0, enabled = 0, cycles_ready = 0, reattaches = 0, pe_ready;
 	enum cpfix_start_action a;
 
 	*hr_at = 0; *recoveries = 0; *after_ok = 1;
@@ -161,20 +162,20 @@ static void guard_backstop_run(int guard, unsigned int *hr_at, int *recoveries, 
 		}
 		if (t % 2000 == 0 &&
 		    cpfix_pdr_step(&pdr, 1, 1, cpfix_pdr_link(CPFIX_TYPEC_ATTACHED_SNK, pe_ready),
-				   enabled == 0, t) == CP_PDR_HARD_RESET) {
-			EQ(enabled, 0, "guard %d: hard reset only with both pumps off", guard);
-			if (!hard_resets++)
+				   enabled == 0, t) == CP_PDR_REATTACH) {
+			EQ(enabled, 0, "guard %d: re-attach only with both pumps off", guard);
+			if (!reattaches++)
 				*hr_at = t;
 			ready_at = t + 30000;
-			failed = 1;		/* the request blocked behind the hard reset fails */
+			failed = 1;		/* the request during the re-attach fails */
 		}
 	}
-	EQ(hard_resets, 1, "guard %d: one hard reset in 20 min", guard);
+	EQ(reattaches, 1, "guard %d: one re-attach in 20 min", guard);
 	EQ(pdr.restored, 1, "guard %d: PE ready again", guard);
 	EQ(failures <= CP_START_BACKOFF_STAGES, 1, "guard %d: backoff bounded", guard);
 	if (guard)
 		EQ(enabled, 3, "guard 1: charge pump running again after recovery");
-	/* a later soft reset during TUNE: PE not ready for 4 s, pumps on: no hard reset */
+	/* a later soft reset during TUNE: PE not ready for 4 s, pumps on: no re-attach */
 	for (t = end; t < end + 4000; t += 2000)
 		EQ(cpfix_pdr_step(&pdr, 1, 1, CP_PDR_LOST, enabled == 0, t), CP_PDR_NONE,
 		   "guard %d: soft reset in TUNE is P11's, not the backstop's", guard);

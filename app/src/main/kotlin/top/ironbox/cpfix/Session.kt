@@ -111,7 +111,7 @@ fun mergeSamples(history: List<Sample>, live: List<Sample>, keepS: Double = 1800
 enum class EventKind(val node: String, val key: String) {
     SOFT_RESET_TOLERATED(Status.SOFTRESET, "tolerated"),
     SOFT_RESET_EXIT(Status.SOFTRESET, "exits"),
-    HARD_RESET(Status.PD_RECOVERY, "hard_resets"),
+    REATTACH(Status.PD_RECOVERY, "reattaches"),
     SOURCE_HOLD(Status.SOURCE_LIMIT, "holds"),
     SOURCE_PROBE(Status.SOURCE_LIMIT, "probes"),
 }
