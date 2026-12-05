@@ -639,3 +639,9 @@ p=0.004），1.62 A 时软复位后硬复位、PD 死到拔出。说明此寄存
   随后 `TCPC-TYPEC` 出现 ErrorRecovery/Unattached → AttachWait.SNK → Attached.SNK，PE_READY、pd state 8，
   PDM 重新 ENTRY → TUNE；`pd_recovery` 中 restored +1。
 - 回退：`echo 0 > /sys/module/cpfix/parameters/pd_recovery`（App 里关、写入 cpfix.conf）。
+
+**结果（12-06 03:58，真机，同一次卡住的连接）**：0.2.41 已在 TYPE-C only 卡了约 24 min（后备硬复位 6 次 0 次恢复）。
+热替换 0.2.42（33 点 verified）后：563491.750 `re-attach 1 of this connection` → `TCPC-TYPEC:** ErrorRecovery`、
+`sink vbus 0mV` → Unattached.SNK → AttachWait.SNK → .919 Attached.SNK（+0.17 s）→ 563492.586 合同 → .903 PE_READY →
+pd state 8 → 563494.7 PDM INIT_VBUS 8.1 V → TUNE（两泵 0x04、enabled=3、8.6 V）。`pd_recovery`：reattaches=1
+restored=1 last_restore_ms=4072 attempts=1。日志 `output/hist/dmesg_reattach_0398.txt`（开发机）。
