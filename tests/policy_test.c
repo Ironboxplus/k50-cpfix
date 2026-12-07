@@ -721,11 +721,67 @@ static void test_ovp_guard(void)
 	   "P15 inactive when disabled");
 }
 
+static void test_p16_and_reneg(void)
+{
+	struct cpfix_discard_hist h = { { 0 }, 0 };
+
+	/* 676564.348 & 676645.266 & 562213: TX_DISCARD(8) during SNK_SRESET(40) / SNK_SEND_SRESET(39) */
+	EQ(cpfix_p16_rescue_discard(1, 3, 8, 40, &h, 1000), 1, "P16 rescues TX_DISCARD in SNK_SRESET");
+	EQ(cpfix_p16_rescue_discard(1, 3, 8, 39, &h, 1500), 1, "P16 rescues TX_DISCARD in SNK_SEND_SRESET");
+	EQ(cpfix_p16_rescue_discard(1, 3, 7, 40, &h, 1600), 0, "P16 leaves TX_FAILED(7) untouched");
+	EQ(cpfix_p16_rescue_discard(1, 3, 8, 34, &h, 1600), 0, "P16 ignores SNK_READY(34)");
+	EQ(cpfix_p16_rescue_discard(1, 3, 8, 35, &h, 1600), 0, "P16 ignores SNK_HRESET(35)");
+	EQ(cpfix_p16_rescue_discard(1, 0, 8, 40, &h, 1600), 0, "P16 off when sreset_limit == 0");
+	EQ(cpfix_p16_rescue_discard(0, 3, 8, 40, &h, 1600), 0, "P16 off when disabled");
+	EQ(cpfix_p16_rescue_discard(1, 3, 8, 40, &h, 2000), 1, "P16 3rd rescue in 5 s");
+	EQ(cpfix_p16_rescue_discard(1, 3, 8, 40, &h, 2500), 1, "P16 4th rescue in 5 s");
+	EQ(cpfix_p16_rescue_discard(1, 3, 8, 40, &h, 2600), 0, "P16 budget exhausted -> vendor HRESET");
+	EQ(cpfix_p16_rescue_discard(1, 3, 8, 40, &h, 6000), 1, "P16 old entry expired at +5000 ms");
+
+	/* u32 wraparound across 0xffffffff */
+	h.n = 0;
+	EQ(cpfix_p16_rescue_discard(1, 3, 8, 40, &h, 0xfffff800U), 1, "P16 wrap 1");
+	EQ(cpfix_p16_rescue_discard(1, 3, 8, 40, &h, 0xfffffc00U), 1, "P16 wrap 2");
+	EQ(cpfix_p16_rescue_discard(1, 3, 8, 40, &h, 0x00000100U), 1, "P16 wrap 3");
+	EQ(cpfix_p16_rescue_discard(1, 3, 8, 40, &h, 0x00000200U), 1, "P16 wrap 4");
+	EQ(cpfix_p16_rescue_discard(1, 3, 8, 40, &h, 0x00000300U), 0, "P16 wrap budget exhausted");
+	EQ(cpfix_p16_rescue_discard(1, 3, 8, 40, &h, 0xfffff800U + 5000U), 1, "P16 wrap expired");
+
+	/* 677081.304 P11c transient renegotiation grace window */
+	EQ(cpfix_pe_renegotiating(CPFIX_TYPEC_ATTACHED_SNK, 30), 1, "SNK_WAIT_CAP is renegotiating");
+	EQ(cpfix_pe_renegotiating(CPFIX_TYPEC_ATTACHED_SNK, 31), 1, "SNK_EVA_CAP is renegotiating");
+	EQ(cpfix_pe_renegotiating(CPFIX_TYPEC_ATTACHED_SNK, 32), 1, "SNK_SEL_CAP is renegotiating");
+	EQ(cpfix_pe_renegotiating(CPFIX_TYPEC_ATTACHED_SNK, 33), 1, "SNK_TRANS_SINK is renegotiating");
+	EQ(cpfix_pe_renegotiating(CPFIX_TYPEC_ATTACHED_SNK, 39), 1, "SNK_SEND_SRESET is renegotiating");
+	EQ(cpfix_pe_renegotiating(CPFIX_TYPEC_ATTACHED_SNK, 40), 1, "SNK_SRESET is renegotiating");
+	EQ(cpfix_pe_renegotiating(CPFIX_TYPEC_ATTACHED_SNK, 145), 1, "SEND_SRESET_TX is renegotiating");
+	EQ(cpfix_pe_renegotiating(CPFIX_TYPEC_ATTACHED_SNK, 146), 1, "RECV_SRESET_TX is renegotiating");
+	EQ(cpfix_pe_renegotiating(CPFIX_TYPEC_ATTACHED_SNK, 147), 1, "SEND_SRESET_STANDBY is renegotiating");
+	EQ(cpfix_pe_renegotiating(CPFIX_TYPEC_ATTACHED_SNK, 35), 0, "SNK_HRESET exits immediately");
+	EQ(cpfix_pe_renegotiating(CPFIX_TYPEC_ATTACHED_SNK, 29), 0, "SNK_DISC exits immediately");
+	EQ(cpfix_pe_renegotiating(CPFIX_TYPEC_ATTACHED_SNK, 34), 0, "SNK_READY handled by contract path");
+	EQ(cpfix_pe_renegotiating(0, 30), 0, "detached exits immediately");
+
+	EQ(cpfix_p11c_reneg_hold(1, 3, 1, CPFIX_PDM_TUNE, CPFIX_PDM_PD_APDO, 1, 0, 0, 10000), 1,
+	   "P11c starts grace window on first renegotiating cycle");
+	EQ(cpfix_p11c_reneg_hold(1, 3, 1, CPFIX_PDM_TUNE, CPFIX_PDM_PD_APDO, 1, 1, 10000, 10190), 1,
+	   "P11c holds at 190 ms (677081.304 replay)");
+	EQ(cpfix_p11c_reneg_hold(1, 3, 1, CPFIX_PDM_TUNE, CPFIX_PDM_PD_APDO, 1, 1, 10000, 11000), 1,
+	   "P11c holds at exact 1000 ms boundary");
+	EQ(cpfix_p11c_reneg_hold(1, 3, 1, CPFIX_PDM_TUNE, CPFIX_PDM_PD_APDO, 1, 1, 10000, 11001), 0,
+	   "P11c exits after 1000 ms grace expires");
+	EQ(cpfix_p11c_reneg_hold(1, 3, 1, CPFIX_PDM_TUNE, CPFIX_PDM_PD_APDO, 0, 1, 10000, 10190), 0,
+	   "P11c exits immediately on SNK_HRESET / SNK_DISC");
+	EQ(cpfix_p11c_reneg_hold(1, 0, 1, CPFIX_PDM_TUNE, CPFIX_PDM_PD_APDO, 1, 0, 0, 10000), 0,
+	   "P11c grace off when sreset_limit == 0");
+}
+
 int main(void)
 {
 	test_param_table();
 	test_hist();
 	test_ovp_guard();
+	test_p16_and_reneg();
 	test_clamp_boundaries();
 	test_high_soc();
 	test_hysteresis();

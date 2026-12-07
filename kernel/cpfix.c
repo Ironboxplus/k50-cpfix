@@ -363,6 +363,15 @@ static void cpfix_ovp_attach(void)
 			cpfix_ovp_start(&cpfix_points[i]);
 }
 
+static void cpfix_p16_attach(void)
+{
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(cpfix_points); i++)
+		if (!strcmp(cpfix_points[i].id, "P16"))
+			cpfix_p16_start(&cpfix_points[i]);
+}
+
 static void cpfix_unregister_all(void)
 {
 	unsigned int i;
@@ -492,6 +501,9 @@ static ssize_t patches_show(struct kobject *kobj, struct kobj_attribute *attr, c
 		if ((pt->handler == cpfix_pre_p11_tune_failed ||
 		     pt->handler == cpfix_pre_p11c_flag_hold) && READ_ONCE(cp_enable) &&
 		    !READ_ONCE(cp_sreset_limit))
+			point_state = "observe";
+		if (pt->handler == cpfix_pre_p16_sreset_discard && READ_ONCE(cp_enable) &&
+		    (!READ_ONCE(cp_sreset_limit) || !READ_ONCE(cpfix_p16_ready)))
 			point_state = "observe";
 
 		n += scnprintf(buf + n, PAGE_SIZE - n, "%s %s+%#x %px %#010x %#010x %s %ld\n",
@@ -624,6 +636,7 @@ static int __init cpfix_init(void)
 	mutex_unlock(&cpfix_lock);
 
 	cpfix_ovp_attach();
+	cpfix_p16_attach();
 	WRITE_ONCE(cpfix_armed, true);
 	cpfix_rx_attach();
 	pr_info("%s armed, %zu patch points, enable=%d\n", CPFIX_VERSION,

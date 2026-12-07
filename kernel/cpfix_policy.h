@@ -174,12 +174,96 @@ static inline enum cpfix_pdr_link cpfix_pdr_link(int attach, int pe_ready)
  */
 #define CPFIX_PDM_TUNE 3
 #define CPFIX_PDM_PD_APDO 4
+#define CPFIX_PE_SNK_WAIT_CAP 30
+#define CPFIX_PE_SNK_EVA_CAP 31
+#define CPFIX_PE_SNK_SEL_CAP 32
+#define CPFIX_PE_SNK_TRANS_SINK 33
 #define CPFIX_PE_SNK_READY 34
+#define CPFIX_PE_SNK_SEND_SRESET 39
+#define CPFIX_PE_SNK_SRESET 40
+#define CPFIX_PE_SEND_SRESET_TX 145
+#define CPFIX_PE_RECV_SRESET_TX 146
+#define CPFIX_PE_SEND_SRESET_STANDBY 147
+
+#define CPFIX_HW_TX_DISCARD 8		/* pd_hw_msg_name[8] = "discard" */
+#define CPFIX_DISCARD_RESCUE_MAX 4	/* at most 4 TX_DISCARD rescues per 5 s */
+#define CPFIX_DISCARD_WINDOW_MS 5000U
+#define CPFIX_SRESET_RENEG_MS 1000U	/* P11c transient renegotiation grace window */
+
+struct cpfix_discard_hist {
+	unsigned int t[CPFIX_DISCARD_RESCUE_MAX];
+	int n;
+};
 
 /* The contract is in place now: attached sink, PE ready, PE in SNK_READY. */
 static inline int cpfix_pe_contract(int attach, int pe_ready, int pe_state)
 {
 	return attach == CPFIX_TYPEC_ATTACHED_SNK && pe_ready && pe_state == CPFIX_PE_SNK_READY;
+}
+
+/* Transient soft-reset renegotiation (excludes SNK_DISC=29 and SNK_HRESET=35). */
+static inline int cpfix_pe_renegotiating(int attach, int pe_state)
+{
+	if (attach != CPFIX_TYPEC_ATTACHED_SNK)
+		return 0;
+	switch (pe_state) {
+	case CPFIX_PE_SNK_WAIT_CAP:
+	case CPFIX_PE_SNK_EVA_CAP:
+	case CPFIX_PE_SNK_SEL_CAP:
+	case CPFIX_PE_SNK_TRANS_SINK:
+	case CPFIX_PE_SNK_SEND_SRESET:
+	case CPFIX_PE_SNK_SRESET:
+	case CPFIX_PE_SEND_SRESET_TX:
+	case CPFIX_PE_RECV_SRESET_TX:
+	case CPFIX_PE_SEND_SRESET_STANDBY:
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+/*
+ * P16: tcpc_alert_handlers runs TX_DISCARDED before RX_STATUS. During SNK_SRESET(40)
+ * or SNK_SEND_SRESET(39), a charger retransmitting Soft_Reset or sending Source_Cap
+ * causes MT6375 TX_DISCARD(8), which stock pd_process_event_com+0x31c escalates straight
+ * to SNK_HRESET. Transitioning to SNK_WAIT_CAP(30) lets the queued RX frame be consumed
+ * cleanly; silence still trips PD_TIMER_SINK_WAIT_CAP (~470 ms) -> vendor SNK_HRESET.
+ * TX_FAILED(7) is never touched.
+ */
+static inline int cpfix_p16_rescue_discard(int on, int sreset_limit, int hw_msg, int pe_state,
+					   struct cpfix_discard_hist *h, unsigned int now_ms)
+{
+	int i, kept = 0;
+
+	if (!on || sreset_limit <= 0 || hw_msg != CPFIX_HW_TX_DISCARD)
+		return 0;
+	if (pe_state != CPFIX_PE_SNK_SRESET && pe_state != CPFIX_PE_SNK_SEND_SRESET)
+		return 0;
+	for (i = 0; i < h->n; i++)
+		if (now_ms - h->t[i] < CPFIX_DISCARD_WINDOW_MS)
+			h->t[kept++] = h->t[i];
+	h->n = kept;
+	if (h->n >= CPFIX_DISCARD_RESCUE_MAX)
+		return 0;
+	h->t[h->n++] = now_ms;
+	return 1;
+}
+
+/*
+ * P11c transient grace window: while PE is actively renegotiating after a soft reset,
+ * suppress vendor HOLD (without clearing pd_soft_reset) for at most 1000 ms so both
+ * pumps stay on across the brief SNK_WAIT_CAP -> SNK_READY transition.
+ */
+static inline int cpfix_p11c_reneg_hold(int on, int limit, int flag, int pdm_state, int pd_type,
+					int renegotiating, int have_since, unsigned int since_ms,
+					unsigned int now_ms)
+{
+	if (!on || limit <= 0 || !flag || pdm_state != CPFIX_PDM_TUNE ||
+	    pd_type != CPFIX_PDM_PD_APDO || !renegotiating)
+		return 0;
+	if (!have_since)
+		return 1;
+	return now_ms - since_ms <= CPFIX_SRESET_RENEG_MS;
 }
 
 /*
