@@ -22,7 +22,7 @@ class HistoryTest {
         assertEquals(1810, s.ibatMa)
         assertEquals(68, s.soc)
         assertEquals(338, s.tempDc)
-        // the kernel clamps vbus to 16 bits; 32767 is not a voltage
+        // legacy 0.2.41/0.2.42 rows clamped raw uV to 32767; still ignored as unknown
         assertNull(s.vbusMv)
         assertEquals(8962, s.cpmVbusMv)
         assertEquals(640, s.cpmIbusMa)
@@ -36,6 +36,17 @@ class HistoryTest {
         assertEquals(6, s.counter(Status.SOURCE_LIMIT, "holds"))
         assertEquals(12, s.counter(Status.SOURCE_LIMIT, "probes"))
         assertEquals("0", s.status[Status.SOURCE_LIMIT]?.get("hold"))
+    }
+
+    @Test
+    fun scaledVbusMvIsKept() {
+        val row = """
+            # cpfix history v1 now_ms=714587300 n=1 cap=1800
+            714587300 1 3 3 9068 9086 1439 1470 2909 4426 -4719 47 342 6480 9660 3210 342 1 0 0 0 0 0 0
+        """.trimIndent()
+        val s = parseHistory(row, nowS = 1000.0).single()
+        assertEquals(9068, s.vbusMv)
+        assertEquals(9086, s.cpmVbusMv)
     }
 
     @Test

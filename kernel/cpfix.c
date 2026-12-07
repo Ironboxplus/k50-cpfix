@@ -331,7 +331,6 @@ static void cpfix_hist_pdm(unsigned long base);
 #include "cpfix_sreset_hooks.h"
 #include "cpfix_srclim_hooks.h"
 #include "cpfix_pdr.h"
-#include "cpfix_phy.h"
 #include "cpfix_rxfast.h"
 #include "cpfix_hist.h"
 
@@ -538,7 +537,6 @@ static struct kobj_attribute cpfix_attr_startup = __ATTR_RO(startup);
 static struct kobj_attribute cpfix_attr_softreset = __ATTR_RO(softreset);
 static struct kobj_attribute cpfix_attr_pd_recovery = __ATTR_RO(pd_recovery);
 static struct kobj_attribute cpfix_attr_source_limit = __ATTR_RO(source_limit);
-static struct kobj_attribute cpfix_attr_tcpc_phy9 = __ATTR_RO(tcpc_phy9);
 static struct kobj_attribute cpfix_attr_tcpc_rx = __ATTR_RO(tcpc_rx);
 
 static struct attribute *cpfix_attrs[] = {
@@ -554,7 +552,6 @@ static struct attribute *cpfix_attrs[] = {
 	&cpfix_attr_softreset.attr,
 	&cpfix_attr_pd_recovery.attr,
 	&cpfix_attr_source_limit.attr,
-	&cpfix_attr_tcpc_phy9.attr,
 	&cpfix_attr_tcpc_rx.attr,
 	NULL,
 };
@@ -608,7 +605,6 @@ static int __init cpfix_init(void)
 	mutex_unlock(&cpfix_lock);
 
 	WRITE_ONCE(cpfix_armed, true);
-	cpfix_phy9_start();
 	cpfix_rx_attach();
 	pr_info("%s armed, %zu patch points, enable=%d\n", CPFIX_VERSION,
 		ARRAY_SIZE(cpfix_points), cp_enable);
@@ -644,7 +640,6 @@ static void __exit cpfix_exit(void)
 	flush_work(&cpfix_sreset_clear_work);
 	if (cpfix_cap_applied)
 		vote(cpfix_fcc, CPFIX_USER_VOTER, false, 0);
-	cpfix_phy9_stop();
 
 	/* probes and the poll are stopped: nothing pushes any more */
 	cpfix_hist_stop(cpfix_kobj);

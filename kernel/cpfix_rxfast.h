@@ -49,7 +49,7 @@ void tcpci_unlock_typec(struct tcpc_device *tcpc);
 #define CPFIX_RX_REG_ALERT	0x10
 #define CPFIX_RX_REG_PD_EVT	0x1df
 #define CPFIX_RX_PD_BITS	0x0474	/* RX_STATUS, TX_FAILED, TX_DISCARDED, TX_SUCCESS, RX_OVERFLOW */
-#define CPFIX_RX_FAST_ROUNDS	3
+#define CPFIX_RX_FAST_ROUNDS	4
 #define CPFIX_BLR_X20		0xd63f0280
 
 /* instruction words of the running vendor code that encode the offsets above */
@@ -74,6 +74,10 @@ static struct {
 	bool valid, fast;
 	u32 mask;
 } cpfix_rx_stash;
+static struct {
+	bool valid;
+	u32 alert, mask;
+} cpfix_rx_prefetch;
 static atomic_long_t cpfix_rx_works, cpfix_rx_rounds, cpfix_rx_fast_rounds, cpfix_rx_loops,
 	cpfix_rx_skipped_io;
 
@@ -82,20 +86,31 @@ static bool cpfix_rx_mine(void)
 	return READ_ONCE(cpfix_rx_in_alert) && current == READ_ONCE(cpfix_rx_task);
 }
 
-/* R2 target: ops->get_alert_status(tcpc, &alert) with the mask in the same transfer */
+/* R2 target: ops->get_alert_status(tcpc, &alert) with the mask in the same transfer.
+ * Reuses the end-of-round bulk read when the fast loop already observed a pending alert. */
 static int cpfix_rx_get_status(struct tcpc_device *tcpc, u32 *alert)
 {
 	u8 b[4];
-	int ret = regmap_bulk_read(cpfix_rx_map, CPFIX_RX_REG_ALERT, b, sizeof(b));
+	u32 a, m;
+	int ret = 0;
 
-	if (!ret) {
-		u32 a = b[0] | b[1] << 8, m = b[2] | b[3] << 8;
-
-		*alert = a;
-		cpfix_rx_stash.mask = m;
-		cpfix_rx_stash.fast = !(a & m & ~CPFIX_RX_PD_BITS);
-		cpfix_rx_stash.valid = true;
+	if (cpfix_rx_prefetch.valid) {
+		a = cpfix_rx_prefetch.alert;
+		m = cpfix_rx_prefetch.mask;
+		cpfix_rx_prefetch.valid = false;
+		atomic_long_inc(&cpfix_rx_skipped_io);
+	} else {
+		ret = regmap_bulk_read(cpfix_rx_map, CPFIX_RX_REG_ALERT, b, sizeof(b));
+		if (ret)
+			goto out;
+		a = b[0] | b[1] << 8;
+		m = b[2] | b[3] << 8;
 	}
+	*alert = a;
+	cpfix_rx_stash.mask = m;
+	cpfix_rx_stash.fast = !(a & m & ~CPFIX_RX_PD_BITS);
+	cpfix_rx_stash.valid = true;
+out:
 	atomic_dec(&cpfix_rx_inside);
 	return ret;
 }
@@ -120,24 +135,35 @@ static void cpfix_rx_work(struct kthread_work *work)
 	atomic_inc(pending);
 	WRITE_ONCE(cpfix_rx_map, map);
 	WRITE_ONCE(cpfix_rx_task, current);
+	cpfix_rx_prefetch.valid = false;
 	for (;; round++) {
 		bool fast = READ_ONCE(cp_tcpc_rx_fast) && round < CPFIX_RX_FAST_ROUNDS;
 
+		if (!fast)
+			cpfix_rx_prefetch.valid = false;
 		cpfix_rx_stash.valid = false;
 		cpfix_rx_stash.fast = false;
 		WRITE_ONCE(cpfix_rx_in_alert, fast);
 		ret = tcpci_alert(tcpc);
 		WRITE_ONCE(cpfix_rx_in_alert, false);
+		cpfix_rx_prefetch.valid = false;
 		atomic_long_inc(&cpfix_rx_rounds);
 		if (ret < 0)
 			break;
 		if (fast && cpfix_rx_stash.fast) {
+			u32 a, m;
+
 			atomic_long_inc(&cpfix_rx_fast_rounds);
 			/* no mask toggle, so no new PD_IRQB edge: look for what is still pending */
 			ret = regmap_bulk_read(map, CPFIX_RX_REG_ALERT, b, sizeof(b));
 			if (ret < 0)
 				break;
-			if ((b[0] | b[1] << 8) & (b[2] | b[3] << 8)) {
+			a = b[0] | b[1] << 8;
+			m = b[2] | b[3] << 8;
+			if (a & m) {
+				cpfix_rx_prefetch.alert = a;
+				cpfix_rx_prefetch.mask = m;
+				cpfix_rx_prefetch.valid = true;
 				atomic_long_inc(&cpfix_rx_loops);
 				continue;
 			}

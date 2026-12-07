@@ -85,7 +85,7 @@ static void cpfix_hist_pdm(unsigned long base)
 	r.t_ms = cpfix_hist_now_ms();
 	r.state = state >= 0 && state < 0xff ? state : 0xff;
 	r.en = en;
-	r.vbus = cpfix_hist_s16(cp_start_int(base, 0x244));
+	r.vbus = cpfix_hist_vbus_mv(cp_start_int(base, 0x244));
 	r.mvbus = cpfix_hist_s16(cp_start_int(base, 0x23c));
 	r.mibus = cpfix_hist_s16(cp_start_int(base, 0x248));
 	r.sibus = cpfix_hist_s16(cp_start_int(base, 0x24c));

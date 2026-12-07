@@ -644,25 +644,6 @@ static void test_poll(void)
 	EQ(s.lost, 0, "non-PPS charger: no PE-lost streak");
 }
 
-static void test_phy9(void)
-{
-	EQ(cpfix_phy9_ns(CPFIX_PHY9_STOCK), 26208, "stock 0x3C is the vendor's 26.208 us");
-	EQ(cpfix_phy9_ns(0x89), 59841, "0x89 = 59.8 us");
-	EQ(cpfix_phy9_ns(CPFIX_PHY9_MAX), 111384, "0xFF = 111.4 us, inside tTransmit 195 us");
-	EQ(cpfix_phy9_from_us(60), 0x89, "60 us -> 0x89");
-	EQ(cpfix_phy9_from_us(26), CPFIX_PHY9_STOCK, "26 us -> stock");
-	EQ(cpfix_phy9_from_us(10), CPFIX_PHY9_STOCK, "never shorter than stock");
-	EQ(cpfix_phy9_from_us(500), CPFIX_PHY9_MAX, "clamped to 8 bits");
-	EQ(cpfix_phy9_valid(0), 1, "0 = boot value");
-	EQ(cpfix_phy9_valid(CPFIX_PHY9_STOCK), 1, "stock accepted");
-	EQ(cpfix_phy9_valid(0x89), 1, "0x89 accepted");
-	EQ(cpfix_phy9_valid(CPFIX_PHY9_MAX), 1, "0xFF accepted");
-	EQ(cpfix_phy9_valid(CPFIX_PHY9_STOCK - 1), 0, "below stock refused");
-	EQ(cpfix_phy9_valid(1), 0, "tiny refused");
-	EQ(cpfix_phy9_valid(-1), 0, "negative refused");
-	EQ(cpfix_phy9_valid(0x100), 0, "9 bits refused");
-}
-
 static void test_hist(void)
 {
 	unsigned int head = 0, count = 0, i;
@@ -684,6 +665,12 @@ static void test_hist(void)
 	EQ(cpfix_hist_s16(-1697), -1697, "negative current kept");
 	EQ(cpfix_hist_s16(22000000), 32767, "uA-scale value clamped, not wrapped");
 	EQ(cpfix_hist_s16(-40000), -32767, "never the NA marker");
+	/* pdm+0x244 mt6375 vbus (uV -> mV) */
+	EQ(cpfix_hist_vbus_mv(9075000), 9075, "9.075 V uV -> mV");
+	EQ(cpfix_hist_vbus_mv(4625000), 4625, "4.625 V uV -> mV");
+	EQ(cpfix_hist_vbus_mv(0), 0, "0 uV -> 0 mV");
+	EQ(cpfix_hist_vbus_mv(-1), CPFIX_HIST_NA, "negative uV -> NA");
+	EQ(cpfix_hist_vbus_mv(50000000), 32767, "extreme uV still clamped safely");
 	/* ring of 3: oldest-first order after wrapping */
 	for (i = 0; i < 5; i++)
 		cpfix_hist_advance(&head, &count, 3);
@@ -701,7 +688,6 @@ static void test_hist(void)
 int main(void)
 {
 	test_param_table();
-	test_phy9();
 	test_hist();
 	test_clamp_boundaries();
 	test_high_soc();

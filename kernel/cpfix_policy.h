@@ -591,38 +591,6 @@ static inline int cpfix_hvchg_icl_ua(int icl_ma)
 }
 
 /*
- * MT6375 TCPC PHYCTRL9 (0xAC) trial knob, runtime only (not in CPFIX_PARAMS, not persisted).
- * Vendor init writes 0x3C once at probe with the comment "Retry period = 26.208us", i.e.
- * 436.8 ns per step; MT6360/MT6362 use the same 0x3C (24.96 us at 416 ns), right at the
- * PD tInterFrameGap minimum of 25 us. Suspected to be the gap before the PHY's own
- * transmissions, including the automatic GoodCRC (spec: GoodCRC within tTransmit 195 us).
- * 0 = leave or put back the boot value; otherwise a raw value from the stock 0x3C up to
- * 0xFF (111.4 us), never shorter than stock.
- */
-#define CPFIX_PHY9_REG 0xAC
-#define CPFIX_PHY9_STOCK 0x3C
-#define CPFIX_PHY9_MAX 0xFF
-#define CPFIX_PHY9_PS_PER_STEP 436800	/* 26.208 us / 0x3C, in ps */
-
-static inline int cpfix_phy9_valid(int v)
-{
-	return v == 0 || (v >= CPFIX_PHY9_STOCK && v <= CPFIX_PHY9_MAX);
-}
-
-static inline int cpfix_phy9_ns(int v)
-{
-	return (int)((long long)v * CPFIX_PHY9_PS_PER_STEP / 1000);
-}
-
-/* register value whose period is closest to us (clamped to the valid range) */
-static inline int cpfix_phy9_from_us(int us)
-{
-	long long v = ((long long)us * 1000000 + CPFIX_PHY9_PS_PER_STEP / 2) / CPFIX_PHY9_PS_PER_STEP;
-
-	return v < CPFIX_PHY9_STOCK ? CPFIX_PHY9_STOCK : v > CPFIX_PHY9_MAX ? CPFIX_PHY9_MAX : (int)v;
-}
-
-/*
  * Charge history (cpfix_hist.h) for the app's timeline. Values the vendor PDM already
  * read this cycle (no I2C of our own): at most one record per CPFIX_HIST_PDM_MS unless
  * the PDM state or the pump enables changed. After EXIT the PDM stops cycling; the 2 s
@@ -650,6 +618,12 @@ static inline int cpfix_hist_keep_poll(int have_pdm, unsigned int now_ms, unsign
 static inline int cpfix_hist_s16(int v)
 {
 	return v < -32767 ? -32767 : v > 32767 ? 32767 : v;
+}
+
+/* pdm+0x244 (mt6375 vbus) is stored in uV (e.g. 9075000); scale to mV so s16 never saturates. */
+static inline int cpfix_hist_vbus_mv(int raw_uv)
+{
+	return raw_uv < 0 ? CPFIX_HIST_NA : cpfix_hist_s16(raw_uv / 1000);
 }
 
 /* next write slot and the count after appending one record to a ring of n */
