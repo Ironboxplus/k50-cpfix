@@ -81,6 +81,8 @@ object Params {
             unit = "mV", step = 10, effect = "厂商按循环次数降低满电电压，最多降这么多"),
         Param("fv_ceiling_mv", 4440, 4000, 4440, false, "充电电压硬上限", "原厂 DT fv / fv_ffc 4440 mV，不允许更高",
             unit = "mV", step = 10, effect = "充电电压不会超过它"),
+        Param("cv_hold_mv", 20, 5, 50, false, "恒压段提前稳压余量", "原厂 5 mV（高内阻电池易冲过软过压退出快充）",
+            unit = "mV", step = 5, effect = "电池电压距充电上限不足这么多时停止继续抬压，防过压掉泵"),
         Param("hvchg_icl_ma", 2000, 500, 2000, false, "QC 快充输入电流", "原厂 1600 mA（HVCHG，A 口 QC2 9 V）",
             unit = "mA", step = 100, effect = "QC 快充充电器的输入电流上限", timing = NEXT_QC),
         Param("sreset_limit", 3, 2, 10, true, "PD 软复位后保持快充",
@@ -101,7 +103,7 @@ object Params {
     val groups: List<Pair<String, List<String>>> = listOf(
         "快充启动" to listOf("entry_high_soc", "entry_vbat_margin_mv", "fast_ramp"),
         "电流与温控" to listOf("thermal_override", "thermal_override_ma", "batt_temp_hi", "batt_temp_lo", "fcc_cap_ma"),
-        "电压与满电" to listOf("fv_ceiling_mv", "fv_drop_max_mv", "taper_reduce_ma"),
+        "电压与满电" to listOf("fv_ceiling_mv", "cv_hold_mv", "fv_drop_max_mv", "taper_reduce_ma"),
         "充电器与 PD" to listOf(
             "source_limit", "clamp_headroom_mv", "ffc_any_pps", "tcpc_rx_fast", "sreset_limit", "pd_recovery", "hvchg_icl_ma",
         ),

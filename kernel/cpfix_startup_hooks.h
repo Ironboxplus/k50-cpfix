@@ -231,6 +231,7 @@ static int cpfix_pre_start_detached(struct kprobe *p, struct pt_regs *r)
 		cp_start.published_apply = false;
 		cp_start.published_available = false;
 		cp_start.detaches++;
+		cpfix_ovp_forget();
 		cpfix_sreset_forget();
 		cpfix_sl_forget();
 	}

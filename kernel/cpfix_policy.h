@@ -27,6 +27,7 @@
 	X(clamp_headroom_mv, 400, 0, 800, 0)           \
 	X(fv_drop_max_mv, 0, 0, 100, 0)                \
 	X(fv_ceiling_mv, 4440, 4000, 4440, 0)          \
+	X(cv_hold_mv, 20, 5, 50, 0)                    \
 	X(hvchg_icl_ma, 2000, 500, 2000, 0)            \
 	X(sreset_limit, 3, 2, 10, 1)                   \
 	X(pd_recovery, 1, 0, 1, 0)                     \
@@ -568,6 +569,41 @@ static inline int cpfix_fv_vote_value(int is_fv, int enabled, int val, int on, i
 	if (!is_fv || !enabled || !on)
 		return val;
 	return val < ceiling_mv ? val : ceiling_mv;
+}
+
+/*
+ * P13: CV-knee hold band in pdm_main_sm+0xf9c (`cmp w9, #5`, w9 = vbat_limit - vbatt).
+ * Stock keeps stepping VBUS up (+20 mV) until vbatt >= vbat_limit - 5 mV; on a worn,
+ * high-impedance battery with ~1 s gauge lag that overshoots the fv + 10 mV soft OVP
+ * (135 W log: 4426 -> 4452 mV). Returning 0 for 5 < diff_mv <= hold_mv leaves
+ * vbatt_step = 0 (skipping upward requests) without altering taper or downward steps.
+ */
+#define CPFIX_CV_STOCK_MV 5
+static inline int cpfix_cv_step_diff(int on, int diff_mv, int hold_mv)
+{
+	if (on && hold_mv > CPFIX_CV_STOCK_MV &&
+	    diff_mv > CPFIX_CV_STOCK_MV && diff_mv <= hold_mv)
+		return 0;
+	return diff_mv;
+}
+
+/*
+ * P15: stale-gauge ENTRY guard in pdm_check_condition+0x43c (`cmp w2, w3`).
+ * Right after TUNE -> EXIT -> ENTRY both pumps are off and SC8551 master_vbatt
+ * (pdm+0x240) drops immediately, while bq28z610 (pdm+0x260) lags ~1-2 s
+ * (4445 vs 4071 mV). Hold ENTRY for up to 15 cycles (4.5 s at 300 ms delay) while
+ * the fresh hardware ADC is safely <= limit; genuine high vbat exits immediately.
+ */
+#define CPFIX_STALE_ENTRY_MAX 15
+static inline int cpfix_entry_stale_hold(int on, int vbat, int limit,
+					 int cp_vbat_valid, int cp_vbat,
+					 int enabled, int streak)
+{
+	if (!on || vbat <= limit || enabled != 0)
+		return 0;
+	if (!cp_vbat_valid || cp_vbat <= 0 || cp_vbat > limit)
+		return 0;
+	return streak < CPFIX_STALE_ENTRY_MAX;
 }
 
 /*

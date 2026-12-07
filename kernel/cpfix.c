@@ -324,10 +324,12 @@ static int cpfix_pre_p10(struct kprobe *p, struct pt_regs *regs)
 	return 0;
 }
 
+static void cpfix_ovp_forget(void);
 static void cpfix_sreset_forget(void);
 static void cpfix_sl_forget(void);
 static void cpfix_hist_pdm(unsigned long base);
 #include "cpfix_startup_hooks.h"
+#include "cpfix_ovp_hooks.h"
 #include "cpfix_sreset_hooks.h"
 #include "cpfix_srclim_hooks.h"
 #include "cpfix_pdr.h"
@@ -342,7 +344,7 @@ static struct cpfix_point cpfix_points[] = {
 #undef PP
 };
 
-/* the fast receive path needs R1's address for its layout check */
+/* the fast receive path and P15 need registered probe addresses for target checks */
 static void cpfix_rx_attach(void)
 {
 	unsigned int i;
@@ -350,6 +352,15 @@ static void cpfix_rx_attach(void)
 	for (i = 0; i < ARRAY_SIZE(cpfix_points); i++)
 		if (!strcmp(cpfix_points[i].id, "R1"))
 			cpfix_rx_start(&cpfix_points[i]);
+}
+
+static void cpfix_ovp_attach(void)
+{
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(cpfix_points); i++)
+		if (!strcmp(cpfix_points[i].id, "P15"))
+			cpfix_ovp_start(&cpfix_points[i]);
 }
 
 static void cpfix_unregister_all(void)
@@ -472,6 +483,12 @@ static ssize_t patches_show(struct kobject *kobj, struct kobj_attribute *attr, c
 		if (pt->handler == cpfix_pre_p12_request && READ_ONCE(cp_enable) &&
 		    !READ_ONCE(cp_source_limit))
 			point_state = "observe";
+		if (pt->handler == cpfix_pre_p13_cv_hold && READ_ONCE(cp_enable) &&
+		    READ_ONCE(cp_cv_hold_mv) <= CPFIX_CV_STOCK_MV)
+			point_state = "observe";
+		if (pt->handler == cpfix_pre_p15_stale_entry && READ_ONCE(cp_enable) &&
+		    !READ_ONCE(cpfix_p15_ready))
+			point_state = "observe";
 		if ((pt->handler == cpfix_pre_p11_tune_failed ||
 		     pt->handler == cpfix_pre_p11c_flag_hold) && READ_ONCE(cp_enable) &&
 		    !READ_ONCE(cp_sreset_limit))
@@ -538,6 +555,7 @@ static struct kobj_attribute cpfix_attr_softreset = __ATTR_RO(softreset);
 static struct kobj_attribute cpfix_attr_pd_recovery = __ATTR_RO(pd_recovery);
 static struct kobj_attribute cpfix_attr_source_limit = __ATTR_RO(source_limit);
 static struct kobj_attribute cpfix_attr_tcpc_rx = __ATTR_RO(tcpc_rx);
+static struct kobj_attribute cpfix_attr_ovp_guard = __ATTR_RO(ovp_guard);
 
 static struct attribute *cpfix_attrs[] = {
 	&cpfix_attr_patches.attr,
@@ -553,6 +571,7 @@ static struct attribute *cpfix_attrs[] = {
 	&cpfix_attr_pd_recovery.attr,
 	&cpfix_attr_source_limit.attr,
 	&cpfix_attr_tcpc_rx.attr,
+	&cpfix_attr_ovp_guard.attr,
 	NULL,
 };
 
@@ -604,6 +623,7 @@ static int __init cpfix_init(void)
 	queue_delayed_work(system_power_efficient_wq, &cpfix_work, 0);	/* the init kick */
 	mutex_unlock(&cpfix_lock);
 
+	cpfix_ovp_attach();
 	WRITE_ONCE(cpfix_armed, true);
 	cpfix_rx_attach();
 	pr_info("%s armed, %zu patch points, enable=%d\n", CPFIX_VERSION,

@@ -33,6 +33,7 @@ static void test_param_table(void)
 		{ "clamp_headroom_mv", 400, 0, 800, 0 },
 		{ "fv_drop_max_mv", 0, 0, 100, 0 },
 		{ "fv_ceiling_mv", 4440, 4000, 4440, 0 },
+		{ "cv_hold_mv", 20, 5, 50, 0 },
 		{ "hvchg_icl_ma", 2000, 500, 2000, 0 },
 		{ "sreset_limit", 3, 2, 10, 1 },
 		{ "pd_recovery", 1, 0, 1, 0 },		/* emergency off-switch only */
@@ -685,10 +686,46 @@ static void test_hist(void)
 	EQ(CPFIX_HIST_N * CPFIX_HIST_PDM_MS / 60000 >= 27, 1, "the ring holds about half an hour");
 }
 
+static void test_ovp_guard(void)
+{
+	/* 2026-12-07 135 W replay: fv=4440, 714584.731 vbatt=4426 (diff=14) stepped to 4452 soft OVP */
+	EQ(cpfix_cv_step_diff(1, 4440 - 4426, 20), 0, "P13 holds +20 mV step at 4426 mV (diff=14)");
+	EQ(cpfix_cv_step_diff(1, 20, 20), 0, "P13 hold band inclusive at upper edge");
+	EQ(cpfix_cv_step_diff(1, 21, 20), 21, "P13 allows up-step when 21 mV below limit");
+	EQ(cpfix_cv_step_diff(1, 6, 20), 0, "P13 holds 6 mV below limit");
+	EQ(cpfix_cv_step_diff(1, 5, 20), 5, "P13 leaves stock <=5 mV region untouched");
+	EQ(cpfix_cv_step_diff(1, 0, 20), 0, "P13 leaves diff=0 untouched");
+	EQ(cpfix_cv_step_diff(1, -12, 20), -12, "P13 preserves downward step above fv");
+	EQ(cpfix_cv_step_diff(1, 14, 5), 14, "P13 stock hold_mv=5 acts as off");
+	EQ(cpfix_cv_step_diff(0, 14, 20), 14, "P13 disabled passes diff unchanged");
+
+	/* 714588.203 ENTRY replay: pumps off, bq28z610 stale 4445 vs SC8551 4071, limit=4350 */
+	EQ(cpfix_entry_stale_hold(1, 4445, 4350, 1, 4071, 0, 0), 1, "P15 holds stale ENTRY at 4445 vs 4071");
+	EQ(cpfix_entry_stale_hold(1, 4445, 4350, 1, 4350, 0, CPFIX_STALE_ENTRY_MAX - 1), 1,
+	   "P15 holds up to last cycle when cp_vbat == limit");
+	EQ(cpfix_entry_stale_hold(1, 4445, 4350, 1, 4071, 0, CPFIX_STALE_ENTRY_MAX), 0,
+	   "P15 falls back to vendor EXIT after 15 cycles (4.5 s)");
+	EQ(cpfix_entry_stale_hold(1, 4400, 4350, 1, 4380, 0, 0), 0,
+	   "P15 genuine high vbat (cp=4380 > 4350) exits immediately");
+	EQ(cpfix_entry_stale_hold(1, 4445, 4350, 0, 4071, 0, 0), 0,
+	   "P15 requires valid S2 hardware ADC read");
+	EQ(cpfix_entry_stale_hold(1, 4445, 4350, 1, 0, 0, 0), 0,
+	   "P15 rejects zero cp_vbat");
+	EQ(cpfix_entry_stale_hold(1, 4445, 4350, 1, 4071, 1, 0), 0,
+	   "P15 never holds while master pump is enabled");
+	EQ(cpfix_entry_stale_hold(1, 4445, 4350, 1, 4071, 2, 0), 0,
+	   "P15 never holds while slave pump is enabled");
+	EQ(cpfix_entry_stale_hold(1, 4340, 4350, 1, 4071, 0, 0), 0,
+	   "P15 inactive when bms vbatt <= limit");
+	EQ(cpfix_entry_stale_hold(0, 4445, 4350, 1, 4071, 0, 0), 0,
+	   "P15 inactive when disabled");
+}
+
 int main(void)
 {
 	test_param_table();
 	test_hist();
+	test_ovp_guard();
 	test_clamp_boundaries();
 	test_high_soc();
 	test_hysteresis();
