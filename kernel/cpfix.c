@@ -324,6 +324,7 @@ static int cpfix_pre_p10(struct kprobe *p, struct pt_regs *regs)
 	return 0;
 }
 
+static atomic_t cpfix_sl_stalled = ATOMIC_INIT(0);
 static void cpfix_ovp_forget(void);
 static void cpfix_sreset_forget(void);
 static void cpfix_sl_forget(void);
@@ -511,6 +512,10 @@ static ssize_t patches_show(struct kobject *kobj, struct kobj_attribute *attr, c
 			point_state = "observe";
 		if (pt->handler == cpfix_pre_p18_init_ma && READ_ONCE(cp_enable) &&
 		    !READ_ONCE(cp_source_limit))
+			point_state = "observe";
+		if ((pt->handler == cpfix_pre_p19_vbat_ramp ||
+		     pt->handler == cpfix_pre_p20_ibat_ramp) && READ_ONCE(cp_enable) &&
+		    !READ_ONCE(cp_fast_ramp))
 			point_state = "observe";
 
 		n += scnprintf(buf + n, PAGE_SIZE - n, "%s %s+%#x %px %#010x %#010x %s %ld\n",

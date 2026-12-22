@@ -678,6 +678,44 @@ static inline int cpfix_cv_step_diff(int on, int diff_mv, int hold_mv)
 }
 
 /*
+ * P19/P20: high-voltage and low-FCC ramp acceleration when fast_ramp=1.
+ * Stock drops vbatt_step to 1 once vbatt > vbat_limit - 200 mV (4240 mV at 4440 mV FV)
+ * and drops ibatt_step to 1 whenever (target_fcc - gap) - (-ibatt) <= 4000 mA — which on
+ * <=4 A FCC budgets locks final_step=1 for the entire ramp, and P3 +-1 damping skips
+ * every second +1 tick (~+8 mV/s, 60-100 s ramp).
+ *
+ * Neither helper raises fv_ceiling_mv, alters P13 cv_hold_mv, touches <=0/downward steps,
+ * or boosts in 1:1 bypass mode or while source_limit sees a stalled/held adapter.
+ */
+#define CPFIX_RAMP_VBAT_FAST2_MV 50
+#define CPFIX_RAMP_VBAT_FAST5_SPAN_MV 100	/* step=5 when diff > floor + 100 (150 mV default) */
+#define CPFIX_RAMP_IBAT_FAST2_MA 500
+#define CPFIX_RAMP_IBAT_FAST5_MA 1500
+
+static inline int cpfix_vbat_ramp_diff(int on, int fast_ramp, int bypass, int sl_stalled,
+				       int diff_mv, int cv_hold_mv)
+{
+	int floor_mv = cv_hold_mv > CPFIX_RAMP_VBAT_FAST2_MV
+			? cv_hold_mv : CPFIX_RAMP_VBAT_FAST2_MV;
+
+	if (!on || !fast_ramp || bypass || sl_stalled || diff_mv <= floor_mv)
+		return diff_mv;
+	if (diff_mv > floor_mv + CPFIX_RAMP_VBAT_FAST5_SPAN_MV)
+		return diff_mv > 400 ? diff_mv : 401;
+	return diff_mv > 200 ? diff_mv : 201;
+}
+
+static inline int cpfix_ibat_ramp_diff(int on, int fast_ramp, int bypass, int sl_stalled,
+				       int diff_ma)
+{
+	if (!on || !fast_ramp || bypass || sl_stalled || diff_ma <= CPFIX_RAMP_IBAT_FAST2_MA)
+		return diff_ma;
+	if (diff_ma > CPFIX_RAMP_IBAT_FAST5_MA)
+		return diff_ma > 6000 ? diff_ma : 6001;
+	return diff_ma > 4000 ? diff_ma : 4001;
+}
+
+/*
  * P15: stale-gauge ENTRY guard in pdm_check_condition+0x43c (`cmp w2, w3`).
  * Right after TUNE -> EXIT -> ENTRY both pumps are off and SC8551 master_vbatt
  * (pdm+0x240) drops immediately, while bq28z610 (pdm+0x260) lags ~1-2 s

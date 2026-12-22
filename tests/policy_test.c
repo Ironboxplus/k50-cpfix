@@ -776,11 +776,53 @@ static void test_p16_and_reneg(void)
 	   "P11c grace off when sreset_limit == 0");
 }
 
+static void test_fast_ramp_steps(void)
+{
+	/* P19: high-voltage vbatt_step acceleration (fv=4440, cv_hold_mv=20) */
+	EQ(cpfix_vbat_ramp_diff(1, 1, 0, 0, 401, 20), 401, "P19 >400 mV already step 5 (no-op)");
+	EQ(cpfix_vbat_ramp_diff(1, 1, 0, 0, 400, 20), 401, "P19 400 mV -> step 5");
+	EQ(cpfix_vbat_ramp_diff(1, 1, 0, 0, 151, 20), 401, "P19 151 mV (vbatt 4289) -> step 5");
+	EQ(cpfix_vbat_ramp_diff(1, 1, 0, 0, 150, 20), 201, "P19 150 mV (vbatt 4290) -> step 2");
+	EQ(cpfix_vbat_ramp_diff(1, 1, 0, 0, 51, 20), 201, "P19 51 mV (vbatt 4389) -> step 2");
+	EQ(cpfix_vbat_ramp_diff(1, 1, 0, 0, 50, 20), 50, "P19 50 mV (vbatt 4390) left for gentle step 1");
+	EQ(cpfix_vbat_ramp_diff(1, 1, 0, 0, 20, 20), 20, "P19 20 mV untouched for P13 cv_hold");
+	EQ(cpfix_vbat_ramp_diff(1, 1, 0, 0, 5, 20), 5, "P19 5 mV untouched");
+	EQ(cpfix_vbat_ramp_diff(1, 1, 0, 0, 0, 20), 0, "P19 0 mV untouched");
+	EQ(cpfix_vbat_ramp_diff(1, 1, 0, 0, -15, 20), -15, "P19 negative diff (over fv) untouched");
+	/* P19 respects larger cv_hold_mv floor and all safety gates */
+	EQ(cpfix_vbat_ramp_diff(1, 1, 0, 0, 50, 50), 50, "P19 cv_hold_mv=50 boundary untouched");
+	EQ(cpfix_vbat_ramp_diff(1, 1, 0, 0, 51, 50), 201, "P19 cv_hold_mv=50 + 1 mV -> step 2");
+	EQ(cpfix_vbat_ramp_diff(1, 1, 0, 0, 80, 80), 80, "P19 custom cv_hold_mv=80 never overridden");
+	EQ(cpfix_vbat_ramp_diff(1, 1, 0, 0, 180, 80), 201, "P19 custom cv_hold_mv=80 keeps 100 mV step-2 band");
+	EQ(cpfix_vbat_ramp_diff(1, 1, 0, 0, 181, 80), 401, "P19 custom cv_hold_mv=80 + 101 mV -> step 5");
+	EQ(cpfix_vbat_ramp_diff(0, 1, 0, 0, 100, 20), 100, "P19 off passes diff unchanged");
+	EQ(cpfix_vbat_ramp_diff(1, 0, 0, 0, 100, 20), 100, "P19 fast_ramp=0 passes diff unchanged");
+	EQ(cpfix_vbat_ramp_diff(1, 1, 1, 0, 100, 20), 100, "P19 bypass=1 never boosts 1:1 mode");
+	EQ(cpfix_vbat_ramp_diff(1, 1, 0, 1, 100, 20), 100, "P19 source_limit stalled/held never boosts");
+
+	/* P20: low-FCC ibatt_step acceleration (e.g. target_fcc=2600 mA replay) */
+	EQ(cpfix_ibat_ramp_diff(1, 1, 0, 0, 6001), 6001, "P20 >6000 mA already step 5 (no-op)");
+	EQ(cpfix_ibat_ramp_diff(1, 1, 0, 0, 6000), 6001, "P20 6000 mA -> step 5");
+	EQ(cpfix_ibat_ramp_diff(1, 1, 0, 0, 2400), 6001, "P20 2400 mA (20W start) -> step 5");
+	EQ(cpfix_ibat_ramp_diff(1, 1, 0, 0, 1501), 6001, "P20 1501 mA -> step 5");
+	EQ(cpfix_ibat_ramp_diff(1, 1, 0, 0, 1500), 4001, "P20 1500 mA -> step 2");
+	EQ(cpfix_ibat_ramp_diff(1, 1, 0, 0, 501), 4001, "P20 501 mA -> step 2");
+	EQ(cpfix_ibat_ramp_diff(1, 1, 0, 0, 500), 500, "P20 500 mA left for gentle step 1");
+	EQ(cpfix_ibat_ramp_diff(1, 1, 0, 0, 100), 100, "P20 100 mA untouched");
+	EQ(cpfix_ibat_ramp_diff(1, 1, 0, 0, 0), 0, "P20 0 mA untouched");
+	EQ(cpfix_ibat_ramp_diff(1, 1, 0, 0, -200), -200, "P20 negative diff untouched");
+	EQ(cpfix_ibat_ramp_diff(0, 1, 0, 0, 2000), 2000, "P20 off passes diff unchanged");
+	EQ(cpfix_ibat_ramp_diff(1, 0, 0, 0, 2000), 2000, "P20 fast_ramp=0 passes diff unchanged");
+	EQ(cpfix_ibat_ramp_diff(1, 1, 1, 0, 2000), 2000, "P20 bypass=1 never boosts 1:1 mode");
+	EQ(cpfix_ibat_ramp_diff(1, 1, 0, 1, 2000), 2000, "P20 source_limit stalled/held never boosts");
+}
+
 int main(void)
 {
 	test_param_table();
 	test_hist();
 	test_ovp_guard();
+	test_fast_ramp_steps();
 	test_p16_and_reneg();
 	test_clamp_boundaries();
 	test_high_soc();

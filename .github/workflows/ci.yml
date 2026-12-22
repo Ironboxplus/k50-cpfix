@@ -233,13 +233,13 @@ jobs:
             echo "P12 one instruction early accepted"; exit 1
           fi
           echo "negative control: rejected as expected"
-      - name: OVP and PD stability (P13-P18) binary contract
+      - name: OVP and PD stability (P13-P20) binary contract
         if: ${{ !cancelled() }}
         run: python tools/verify_stability_contract.py
-      - name: "expect-fail: P13/P14/P15/P16/P17/P18 shifted by -4"
+      - name: "expect-fail: P13..P20 shifted by -4"
         if: ${{ !cancelled() }}
         run: |
-          for flag in --p13-bias --p14-bias --p15-bias --p16-bias --p17-bias --p18-bias; do
+          for flag in --p13-bias --p14-bias --p15-bias --p16-bias --p17-bias --p18-bias --p19-bias --p20-bias; do
             if python tools/verify_stability_contract.py "$flag" -4; then
               echo "$flag -4 accepted"; exit 1
             fi

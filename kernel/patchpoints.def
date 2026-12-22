@@ -30,6 +30,8 @@ PP(P15, "pd_cp_manager", "pdm_check_condition", 0x43c, 0x6b03005f, cpfix_pre_p15
 PP(P16, "tcpc_class", "pd_process_event_com", 0x31c, 0x3941ba68, cpfix_pre_p16_sreset_discard)
 PP(P17, "pd_cp_manager", "pdm_check_condition", 0x29c, 0x340005e8, cpfix_pre_p17_single_master)
 PP(P18, "pd_cp_manager", "pdm_main_sm", 0x1018, 0xb9029263, cpfix_pre_p18_init_ma)
+PP(P19, "pd_cp_manager", "pdm_main_sm", 0xf7c, 0x7106413f, cpfix_pre_p19_vbat_ramp)
+PP(P20, "pd_cp_manager", "pdm_main_sm", 0xd8c, 0x6b09011f, cpfix_pre_p20_ibat_ramp)
 PP(S1, "pd_cp_manager", "pdm_main_sm", 0x54, 0xf85d0340, cpfix_pre_start_begin)
 PP(S2, "pd_cp_manager", "pdm_main_sm", 0x6c, 0xf85d8340, cpfix_pre_start_vbat)
 PP(S3, "pd_cp_manager", "pdm_main_sm", 0x88, 0xf85d8340, cpfix_pre_start_master)

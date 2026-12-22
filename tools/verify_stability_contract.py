@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify the surrounding vendor ARM64 contracts for P13, P14, P15, P16, P17, and P18.
+"""Verify the surrounding vendor ARM64 contracts for P13..P20.
 
   P13  pd_cp_manager:pdm_main_sm+0xf9c
        sub w9, w25, w9 (+0xf78) -> cmp w9, #5 (+0xf9c) -> cmn w9, #2 (+0xfac)
@@ -77,6 +77,8 @@ def main() -> None:
     ap.add_argument("--p16-bias", type=int, default=0)
     ap.add_argument("--p17-bias", type=int, default=0)
     ap.add_argument("--p18-bias", type=int, default=0)
+    ap.add_argument("--p19-bias", type=int, default=0)
+    ap.add_argument("--p20-bias", type=int, default=0)
     args = ap.parse_args()
 
     pts = {p["id"]: p for p in parse_def(args.def_path)}
@@ -161,7 +163,31 @@ def main() -> None:
     require(pdm, sm, p18_off + 0x04, 0x540003a1, "P18 b.ne skip")
     require(pdm, sm, p18_off + 0x10, 0x52800061, "P18 mov w1, #3")
 
-    print("stability contract verified (P13, P14, P15, P16, P17, P18)")
+    # P19: high-voltage vbatt_step ramp thresholds before P13
+    p19_off = pts["P19"]["offset"] + args.p19_bias
+    require(pdm, sm, p19_off - 0x04, 0x4b090329, "P19 sub w9, w25, w9")
+    require(pdm, sm, p19_off, 0x7106413f, "P19 cmp w9, #0x190 (400 mV)")
+    require(pdm, sm, p19_off + 0x04, 0x5400006d, "P19 b.le +0xf8c")
+    require(pdm, sm, p19_off + 0x08, 0x528000a9, "P19 mov w9, #5")
+    require(pdm, sm, p19_off + 0x10, 0x7103213f, "P19 cmp w9, #0xc8 (200 mV)")
+    require(pdm, sm, p19_off + 0x14, 0x5400006d, "P19 b.le +0xf9c")
+    require(pdm, sm, p19_off + 0x18, 0x52800049, "P19 mov w9, #2")
+    require(pdm, sm, p19_off + 0x20, 0x7100153f, "P19 -> P13 cmp w9, #5")
+
+    # P20: low-FCC ibatt_step ramp thresholds (+0x22a bypass_enable & +0x2d0 cp_work_mode)
+    p20_off = pts["P20"]["offset"] + args.p20_bias
+    require(pdm, sm, p20_off - 0x144, 0xb942d268, "P20 ldr w8, [x19, #0x2d0] (cp_work_mode)")
+    require(pdm, sm, p20_off - 0xb4, 0x3948aa69, "P20 ldrb w9, [x19, #0x22a] (bypass_enable)")
+    require(pdm, sm, p20_off - 0x08, 0x0b0a0168, "P20 add w8, w11, w10 (ibatt headroom)")
+    require(pdm, sm, p20_off - 0x04, 0x5282ee09, "P20 mov w9, #0x1770 (6000 mA)")
+    require(pdm, sm, p20_off, 0x6b09011f, "P20 cmp w8, w9")
+    require(pdm, sm, p20_off + 0x04, 0x54000c0d, "P20 b.le +0xf10")
+    require(pdm, sm, p20_off + 0x08, 0x528000a8, "P20 mov w8, #5")
+    require(pdm, sm, p20_off + 0x184, 0x713e811f, "P20 cmp w8, #0xfa0 (4000 mA)")
+    require(pdm, sm, p20_off + 0x188, 0x52800028, "P20 mov w8, #1")
+    require(pdm, sm, p20_off + 0x18c, 0x1a88d508, "P20 cinc w8, w8, gt")
+
+    print("stability contract verified (P13, P14, P15, P16, P17, P18, P19, P20)")
 
 
 if __name__ == "__main__":

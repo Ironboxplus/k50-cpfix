@@ -13,6 +13,8 @@ static bool cpfix_p15_ready;
 static struct {
 	atomic_long_t cv_holds;
 	atomic_long_t ov_relaxed;
+	atomic_long_t vbat_ramp_boosts;
+	atomic_long_t ibat_ramp_boosts;
 	unsigned long stale_holds;
 	unsigned long stale_exits;
 	int stale_streak;
@@ -43,6 +45,47 @@ static int cpfix_pre_p13_cv_hold(struct kprobe *p, struct pt_regs *r)
 	if (ndiff != diff) {
 		set_w(r, 9, (u32)ndiff);
 		atomic_long_inc(&cp_ovp.cv_holds);
+	}
+	return 0;
+}
+
+static inline bool cpfix_ramp_bypass(unsigned long base)
+{
+	return READ_ONCE(*(u8 *)(base + 0x22a)) || cp_start_int(base, 0x2d0) == 2;
+}
+
+/* P19 pd_cp_manager:pdm_main_sm+0xf7c `cmp w9, #0x190`: w9 = vbat_limit - vbatt */
+static int cpfix_pre_p19_vbat_ramp(struct kprobe *p, struct pt_regs *r)
+{
+	int diff, ndiff, bypass, stalled;
+
+	if (!cpfix_on(p) || !READ_ONCE(cp_fast_ramp))
+		return 0;
+	bypass = cpfix_ramp_bypass(r->regs[19]);
+	stalled = READ_ONCE(cp_source_limit) && atomic_read(&cpfix_sl_stalled);
+	diff = (s32)(u32)r->regs[9];
+	ndiff = cpfix_vbat_ramp_diff(1, 1, bypass, stalled, diff, READ_ONCE(cp_cv_hold_mv));
+	if (ndiff != diff) {
+		set_w(r, 9, (u32)ndiff);
+		atomic_long_inc(&cp_ovp.vbat_ramp_boosts);
+	}
+	return 0;
+}
+
+/* P20 pd_cp_manager:pdm_main_sm+0xd8c `cmp w8, w9`: w8 = (target_fcc - gap) - (-ibatt) > 0 */
+static int cpfix_pre_p20_ibat_ramp(struct kprobe *p, struct pt_regs *r)
+{
+	int diff, ndiff, bypass, stalled;
+
+	if (!cpfix_on(p) || !READ_ONCE(cp_fast_ramp))
+		return 0;
+	bypass = cpfix_ramp_bypass(r->regs[19]);
+	stalled = READ_ONCE(cp_source_limit) && atomic_read(&cpfix_sl_stalled);
+	diff = (s32)(u32)r->regs[8];
+	ndiff = cpfix_ibat_ramp_diff(1, 1, bypass, stalled, diff);
+	if (ndiff != diff) {
+		set_w(r, 8, (u32)ndiff);
+		atomic_long_inc(&cp_ovp.ibat_ramp_boosts);
 	}
 	return 0;
 }
@@ -134,9 +177,12 @@ static ssize_t ovp_guard_show(struct kobject *kobj, struct kobj_attribute *attr,
 	raw_spin_unlock_irqrestore(&cp_ovp_lock, irq);
 	return scnprintf(buf, PAGE_SIZE,
 			 "cv_hold_mv=%d p15_ready=%d cv_holds=%ld ov_relaxed=%ld "
-			 "stale_holds=%lu stale_streak=%d stale_exits=%lu\n",
+			 "stale_holds=%lu stale_streak=%d stale_exits=%lu "
+			 "vbat_ramp_boosts=%ld ibat_ramp_boosts=%ld\n",
 			 READ_ONCE(cp_cv_hold_mv), READ_ONCE(cpfix_p15_ready) ? 1 : 0,
 			 atomic_long_read(&cp_ovp.cv_holds),
 			 atomic_long_read(&cp_ovp.ov_relaxed),
-			 holds, streak, exits);
+			 holds, streak, exits,
+			 atomic_long_read(&cp_ovp.vbat_ramp_boosts),
+			 atomic_long_read(&cp_ovp.ibat_ramp_boosts));
 }
