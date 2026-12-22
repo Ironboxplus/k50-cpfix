@@ -505,6 +505,12 @@ static ssize_t patches_show(struct kobject *kobj, struct kobj_attribute *attr, c
 		if (pt->handler == cpfix_pre_p16_sreset_discard && READ_ONCE(cp_enable) &&
 		    (!READ_ONCE(cp_sreset_limit) || !READ_ONCE(cpfix_p16_ready)))
 			point_state = "observe";
+		if (pt->handler == cpfix_pre_p17_single_master && READ_ONCE(cp_enable) &&
+		    !READ_ONCE(cp_startup_guard))
+			point_state = "observe";
+		if (pt->handler == cpfix_pre_p18_init_ma && READ_ONCE(cp_enable) &&
+		    !READ_ONCE(cp_source_limit))
+			point_state = "observe";
 
 		n += scnprintf(buf + n, PAGE_SIZE - n, "%s %s+%#x %px %#010x %#010x %s %ld\n",
 			       pt->id, pt->name, pt->offset, pt->kp.addr, pt->expected,

@@ -46,9 +46,13 @@ class PageState(
     initial: Session,
     private val zone: ZoneId = ZoneId.systemDefault(),
     private val onWrite: (String, Int) -> Unit = { _, _ -> },
+    initialNotifyEnabled: Boolean = false,
+    val onToggleNotify: (() -> Unit)? = null,
 ) {
     var session: Session by mutableStateOf(initial)
         private set
+
+    var notifyEnabled: Boolean by mutableStateOf(initialNotifyEnabled)
 
     private val rulesState = derivedStateOf { Rules(session.samples) }
     private val viewState = derivedStateOf { forwardFill(session.samples) }

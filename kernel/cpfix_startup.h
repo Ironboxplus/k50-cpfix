@@ -23,6 +23,26 @@ struct cpfix_start_sample {
 #define CP_SC_ERRORLO 0x20U
 #define CP_SC_FAULT 0xcbU
 #define CP_START_BACKOFF_STAGES 3
+#define CP_START_INIT_FAIL_MAX 3
+
+static inline int cpfix_start_master_switching(const struct cpfix_start_sample *s)
+{
+	return (s->enabled & 1U) && (s->converter[0] & CP_SC_SWITCHING) &&
+		!(s->converter[0] & (CP_SC_ERRORHI | CP_SC_ERRORLO));
+}
+
+/* P17: allow TUNE to stay active on the master SC8551 alone when the slave drops out
+ * at low current (e.g. 1-2% SOC, sibus ~160-185 mA), as long as neither chip reports
+ * a real hardware fault (CP_SC_FAULT) and master is actively switching. */
+static inline int cpfix_p17_allow_single_master(int on, int slave_en, int sample_fresh,
+						unsigned int c0, unsigned int c1)
+{
+	if (!on || slave_en || !sample_fresh)
+		return 0;
+	if ((c0 | c1) & CP_SC_FAULT)
+		return 0;
+	return (c0 & CP_SC_SWITCHING) && !(c0 & (CP_SC_ERRORHI | CP_SC_ERRORLO));
+}
 
 /* Decisions for the verified SC8551 2:1 path only. Never a running-voltage cap. */
 static inline enum cpfix_start_action
@@ -63,20 +83,48 @@ cpfix_start_decide(const struct cpfix_start_sample *s)
 			return CP_START_RECOVER;
 		return action;
 	}
+	if (s->state == 3) {
+		if (s->enabled == 1 && cpfix_start_master_switching(s))
+			return CP_START_KEEP;
+		if (status & (CP_SC_ERRORHI | CP_SC_ERRORLO))
+			return CP_START_RECOVER;
+		if (s->enabled == 3 && (s->converter[0] & CP_SC_SWITCHING) &&
+		    (s->converter[1] & CP_SC_SWITCHING))
+			return CP_START_KEEP;
+		return CP_START_RECOVER;
+	}
 	if (status & (CP_SC_ERRORHI | CP_SC_ERRORLO))
 		return CP_START_RECOVER;
 	if (s->enabled == 3 && (s->converter[0] & CP_SC_SWITCHING) &&
 	    (s->converter[1] & CP_SC_SWITCHING))
 		return CP_START_KEEP;
-	return s->state == 2 && s->enable_count < 4 ? CP_START_WAIT : CP_START_RECOVER;
+	if (s->state == 2 && s->enable_count < 4)
+		return CP_START_WAIT;
+	if (s->state == 2 && s->enabled == 1 && cpfix_start_master_switching(s))
+		return CP_START_KEEP;
+	return CP_START_RECOVER;
 }
 
-/* A PD result that the guard treats as a failed setpoint. A soft reset that P11
- * tolerates is not one: the vendor keeps TUNE and the previous accepted request,
- * so the guard must not turn the same event into RECOVER on the next cycle. */
+/* A PD result that the guard treats as a failed setpoint. MTK_ADAPTER_REJECT (3) is
+ * non-fatal in both vendor INIT_VBUS and TUNE; a soft reset that P11 tolerates is not
+ * a failure either, so the guard must not turn either event into RECOVER. */
 static inline int cpfix_start_pd_failed(int ret, int sreset_tolerated)
 {
-	return ret != 0 && !sreset_tolerated;
+	return ret != 0 && ret != 3 && !sreset_tolerated;
+}
+
+/* Consecutive PD request failure tracking: INIT_VBUS tolerates transient single-shot
+ * errors (requiring CP_START_INIT_FAIL_MAX consecutive failures before RECOVER) so a
+ * slow power bank or 20 W charger does not get kicked into a 340 ms EXIT loop. */
+static inline int cpfix_start_pd_fail_next(int state, int ret, int sreset_tolerated, int *streak)
+{
+	if (!cpfix_start_pd_failed(ret, sreset_tolerated)) {
+		*streak = 0;
+		return 0;
+	}
+	if (*streak < CP_START_INIT_FAIL_MAX)
+		++*streak;
+	return state == 1 ? *streak >= CP_START_INIT_FAIL_MAX : 1;
 }
 
 /* KEEP also means outside our scope: it is not, by itself, evidence of health. */

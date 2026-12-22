@@ -30,6 +30,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Error
+import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Power
 import androidx.compose.material.icons.filled.PowerOff
@@ -122,6 +124,26 @@ private fun TopBar(state: PageState) {
     ) {
         Text("cpfix", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.weight(1f))
+        state.onToggleNotify?.let { toggleNotify ->
+            Surface(
+                onClick = toggleNotify,
+                shape = RoundedCornerShape(50),
+                color = if (state.notifyEnabled) id.good.copy(alpha = 0.14f) else cs.surfaceContainerHigh,
+                modifier = Modifier.testTag("notify_pill").semantics {
+                    contentDescription = if (state.notifyEnabled) "关闭通知栏实时功率" else "开启通知栏实时功率"
+                },
+            ) {
+                Row(Modifier.padding(horizontal = 9.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        if (state.notifyEnabled) Icons.Filled.NotificationsActive else Icons.Outlined.NotificationsOff,
+                        contentDescription = null,
+                        tint = if (state.notifyEnabled) id.good else cs.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+        }
         Surface(
             onClick = { state.sheet = true },
             shape = RoundedCornerShape(50),

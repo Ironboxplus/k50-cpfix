@@ -1,22 +1,16 @@
 package top.ironbox.cpfix
 
+import android.Manifest
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -46,14 +40,61 @@ class MainActivity : ComponentActivity() {
 
     private var root by mutableStateOf<Boolean?>(null)
     private var page by mutableStateOf<PageState?>(null)
+    private var notifyOn by mutableStateOf(false)
     private val repo = Repository()
     private val writes = Mutex()
+
+    private val requestNotifyPermission = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            PowerNotifyPrefs.setEnabled(this, true)
+            notifyOn = true
+            page?.notifyEnabled = true
+            PowerNotifyService.sync(this)
+        } else {
+            PowerNotifyPrefs.setEnabled(this, false)
+            notifyOn = false
+            page?.notifyEnabled = false
+            PowerNotifyService.stop(this)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        PowerNotifyService.ensureChannel(this)
+        notifyOn = PowerNotifyPrefs.isEnabled(this) && PowerNotifyService.hasPermission(this)
+        if (PowerNotifyPrefs.isEnabled(this) && !PowerNotifyService.hasPermission(this)) {
+            requestNotifyPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            PowerNotifyService.sync(this)
+        }
         setContent { CpfixTheme { Screen() } }
         lifecycleScope.launch { loop() }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        notifyOn = PowerNotifyPrefs.isEnabled(this) && PowerNotifyService.hasPermission(this)
+        page?.notifyEnabled = notifyOn
+        PowerNotifyService.sync(this)
+    }
+
+    private fun toggleNotify() {
+        if (notifyOn) {
+            PowerNotifyPrefs.setEnabled(this, false)
+            notifyOn = false
+            page?.notifyEnabled = false
+            PowerNotifyService.stop(this)
+        } else if (PowerNotifyService.hasPermission(this)) {
+            PowerNotifyPrefs.setEnabled(this, true)
+            notifyOn = true
+            page?.notifyEnabled = true
+            PowerNotifyService.sync(this)
+        } else {
+            requestNotifyPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
     }
 
     @Composable
@@ -91,7 +132,17 @@ class MainActivity : ComponentActivity() {
 
     private fun apply(s: Session) {
         val p = page
-        if (p == null) page = PageState(s, onWrite = ::write) else p.update(s)
+        if (p == null) {
+            page = PageState(
+                s,
+                onWrite = ::write,
+                initialNotifyEnabled = notifyOn,
+                onToggleNotify = ::toggleNotify,
+            )
+        } else {
+            p.update(s)
+            p.notifyEnabled = notifyOn
+        }
     }
 
     /** Sysfs and cpfix.conf, one write at a time and in the order the user made them (undo included). */
@@ -101,3 +152,4 @@ class MainActivity : ComponentActivity() {
         }
     }
 }
+

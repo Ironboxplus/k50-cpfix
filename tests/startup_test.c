@@ -53,11 +53,13 @@ static void test_events_20261129(void)
 	s.request_failed = cpfix_start_pd_failed(4, 0);
 	EQ(cpfix_start_decide(&s), CP_START_RECOVER, "Event A without P11: the guard would recover");
 	for (ret = -16; ret <= 25; ret++) {
-		if (!ret)
+		if (!ret || ret == 3)
 			continue;
 		s.request_failed = cpfix_start_pd_failed(ret, 0);
 		EQ(cpfix_start_decide(&s), CP_START_RECOVER, "untolerated adapter result %d", ret);
 	}
+	s.request_failed = cpfix_start_pd_failed(3, 0);
+	EQ(cpfix_start_decide(&s), CP_START_KEEP, "REJECT (3) is non-fatal in TUNE");
 	s.request_failed = cpfix_start_pd_failed(0, 0);
 	EQ(cpfix_start_decide(&s), CP_START_KEEP, "accepted request");
 	/* Event A, 180.149652, before the request: the healthy baseline the guard must keep. */
@@ -228,8 +230,42 @@ int main(void)
 	EQ(cpfix_start_decide(&s), CP_START_RECOVER, "failed PD request must exit regulation");
 	s.request_failed = 0; s.pd_type = 0;
 	EQ(cpfix_start_decide(&s), CP_START_RECOVER, "PD reset");
-	s.pd_type = 4; s.converter[1] = 0;
-	EQ(cpfix_start_decide(&s), CP_START_RECOVER, "one pump stops switching");
+	s.pd_type = 4; s.converter[1] = 0; s.enabled = 3;
+	EQ(cpfix_start_decide(&s), CP_START_RECOVER, "enabled slave stopped switching recovers");
+	s.enabled = 1;
+	EQ(cpfix_start_decide(&s), CP_START_KEEP, "slave disabled keeps TUNE while master switches");
+	s.converter[1] = 0x10;
+	EQ(cpfix_start_decide(&s), CP_START_KEEP, "idle slave window flag does not kill active master");
+	s.converter[1] = 0x01;
+	EQ(cpfix_start_decide(&s), CP_START_RECOVER, "slave hardware fault (CP_SC_FAULT) still exits");
+	s.converter[1] = 0; s.converter[0] = 0;
+	EQ(cpfix_start_decide(&s), CP_START_RECOVER, "master stopped switching exits");
+	s.converter[0] = 0x04; s.enabled = 3;
+	/* P17 pure guard tests */
+	EQ(cpfix_p17_allow_single_master(1, 0, 1, 0x04, 0x00), 1, "P17 allows master-only when slave off");
+	EQ(cpfix_p17_allow_single_master(1, 0, 1, 0x04, 0x01), 0, "P17 refuses when slave has hardware fault");
+	EQ(cpfix_p17_allow_single_master(1, 0, 1, 0x00, 0x00), 0, "P17 refuses when master not switching");
+	EQ(cpfix_p17_allow_single_master(1, 0, 0, 0x04, 0x00), 0, "P17 refuses on stale sample");
+	EQ(cpfix_p17_allow_single_master(0, 0, 1, 0x04, 0x00), 0, "P17 disabled when off");
+	/* REJECT (3) and INIT_VBUS transient failure streak tests */
+	EQ(cpfix_start_pd_failed(3, 0), 0, "REJECT (3) is non-fatal");
+	EQ(cpfix_start_pd_failed(4, 0), 1, "untolerated soft-reset (4) fails");
+	{
+		int streak = 0;
+		EQ(cpfix_start_pd_fail_next(1, 4, 0, &streak), 0, "INIT_VBUS 1st error retries");
+		EQ(cpfix_start_pd_fail_next(1, 4, 0, &streak), 0, "INIT_VBUS 2nd error retries");
+		EQ(cpfix_start_pd_fail_next(1, 3, 0, &streak), 0, "REJECT resets INIT_VBUS error streak");
+		EQ(streak, 0, "streak cleared on REJECT");
+		EQ(cpfix_start_pd_fail_next(1, 4, 0, &streak), 0, "INIT_VBUS 1st again");
+		EQ(cpfix_start_pd_fail_next(1, 4, 0, &streak), 0, "INIT_VBUS 2nd again");
+		EQ(cpfix_start_pd_fail_next(1, 4, 0, &streak), 1, "INIT_VBUS 3rd consecutive error recovers");
+		EQ(cpfix_start_pd_fail_next(3, 4, 0, &streak), 1, "TUNE fatal error still recovers");
+		EQ(cpfix_start_pd_fail_next(3, 3, 0, &streak), 0, "TUNE REJECT does not recover");
+	}
+	/* INIT_VBUS startup current cap (S7 + P18) */
+	EQ(cpfix_sl_start_ma(1, 4500), CPFIX_SL_START_MA, "INIT_VBUS caps 4500 mA to 2000 mA");
+	EQ(cpfix_sl_start_ma(1, 1500), 1500, "INIT_VBUS never raises below 2000 mA");
+	EQ(cpfix_sl_start_ma(0, 4500), 4500, "INIT_VBUS cap off leaves 4500 mA");
 	s.state = 2; s.converter[0] = 0; s.enable_count = 1;
 	EQ(cpfix_start_decide(&s), CP_START_WAIT, "pending startup cannot enter TUNE");
 	s.enable_count = 4;

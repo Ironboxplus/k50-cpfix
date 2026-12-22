@@ -16,9 +16,9 @@ static struct {
 	unsigned long published_stamp;
 	bool published_apply, published_available;
 	bool collecting, apply, healthy;
-	int failures, last_ret, retry_delay_ms;
+	int failures, last_ret, retry_delay_ms, req_fail_streak;
 	bool request_failed;
-	unsigned long scans, recoveries;
+	unsigned long scans, recoveries, single_master_holds;
 	unsigned long detaches;		/* S14 count, read by the PD recovery poll */
 } cp_start;
 
@@ -52,6 +52,7 @@ static int cpfix_pre_start_begin(struct kprobe *p, struct pt_regs *r)
 	cp_start.retry_delay_ms = 0;
 	if (cp_start_int(base, 0x218) == 0) {
 		cp_start.request_failed = false;
+		cp_start.req_fail_streak = 0;
 		cp_start.last_ret = 0;
 	}
 	cp_start.owner = current;
@@ -225,6 +226,7 @@ static int cpfix_pre_start_detached(struct kprobe *p, struct pt_regs *r)
 		cp_start.healthy = false;
 		cp_start.failures = 0;
 		cp_start.request_failed = false;
+		cp_start.req_fail_streak = 0;
 		cp_start.last_ret = 0;
 		cp_start.retry_delay_ms = 0;
 		cp_start.published.valid = 0;
@@ -242,13 +244,19 @@ static int cpfix_pre_start_detached(struct kprobe *p, struct pt_regs *r)
 static int cpfix_pre_start_first(struct kprobe *p, struct pt_regs *r)
 {
 	unsigned long irq;
-	cpfix_on(p);
+	bool on = cpfix_on(p);
+	int ma, nma;
+
 	if (!READ_ONCE(cpfix_armed))
 		return 0;
 	raw_spin_lock_irqsave(&cp_start_lock, irq);
 	if (cp_start_owned(r->regs[19]) && cp_start.apply && cp_start.action == CP_START_FIRST)
 		set_w(r, 2, cpfix_start_first_mv(&cp_start.sample));
 	raw_spin_unlock_irqrestore(&cp_start_lock, irq);
+	ma = (int)r->regs[3];
+	nma = cpfix_sl_start_ma(on && READ_ONCE(cp_source_limit), ma);
+	if (nma != ma)
+		set_w(r, 3, (u32)nma);
 	return 0;
 }
 
@@ -287,8 +295,8 @@ static int cpfix_pre_start_enabled(struct kprobe *p, struct pt_regs *r)
 	return 0;
 }
 
-/* Three call-site returns, not a global PD hook. Any nonzero result failed to
- * accept this setpoint. Preserve the original return value and vendor handling. */
+/* Three call-site returns, not a global PD hook. Preserve the original return value
+ * and vendor handling; tolerate non-fatal REJECT (3) and brief INIT_VBUS retries. */
 static int cpfix_pre_start_pd_result(struct kprobe *p, struct pt_regs *r)
 {
 	unsigned long irq;
@@ -298,30 +306,84 @@ static int cpfix_pre_start_pd_result(struct kprobe *p, struct pt_regs *r)
 	raw_spin_lock_irqsave(&cp_start_lock, irq);
 	if (cp_start_owned(r->regs[19]) && cp_start.sample.pd_type == 4) {
 		cp_start.last_ret = (int)r->regs[0];
-		cp_start.request_failed = cp_start.last_ret != 0;
+		cp_start.request_failed = cpfix_start_pd_fail_next(
+			cp_start.sample.state, cp_start.last_ret, 0, &cp_start.req_fail_streak);
 	}
 	raw_spin_unlock_irqrestore(&cp_start_lock, irq);
+	return 0;
+}
+
+/* P17 pd_cp_manager:pdm_check_condition+0x29c `cbz w8, 0x2c44`: reached only in TUNE
+ * after vendor verified master_cp_enable != 0. W8 is slave_cp_enable and is overwritten
+ * at the very next instruction (`ldr w8, [x27]`). Setting W8=1 keeps single-master TUNE
+ * alive when slave drops out at low current with zero hardware faults. */
+static int cpfix_pre_p17_single_master(struct kprobe *p, struct pt_regs *r)
+{
+	unsigned long irq, base = r->regs[19];
+	bool on = cpfix_on(p);
+	int allow = 0, first = 0, fresh = 0;
+	unsigned int c0 = 0, c1 = 0;
+
+	if (!READ_ONCE(cpfix_armed) || (u32)r->regs[8] != 0)
+		return 0;
+	raw_spin_lock_irqsave(&cp_start_lock, irq);
+	if (cp_start_owned(base) &&
+	    !time_after(jiffies, cp_start.stamp + msecs_to_jiffies(1000)) &&
+	    (cp_start.sample.valid & 0x30U) == 0x30U) {
+		fresh = 1;
+		c0 = cp_start.sample.converter[0];
+		c1 = cp_start.sample.converter[1];
+	}
+	allow = cpfix_p17_allow_single_master(on && READ_ONCE(cp_startup_guard), 0, fresh, c0, c1);
+	if (allow) {
+		cp_start.single_master_holds++;
+		first = cp_start.single_master_holds == 1;
+	}
+	raw_spin_unlock_irqrestore(&cp_start_lock, irq);
+	if (!allow)
+		return 0;
+	set_w(r, 8, 1);
+	if (first)
+		pr_info("P17 keeping TUNE on master pump (slave off, converter=%02x,%02x)\n", c0, c1);
+	return 0;
+}
+
+/* P18 pd_cp_manager:pdm_main_sm+0x1018 `str w3, [x19, #0x290]`: INIT_VBUS step request
+ * current right before adapter_dev_set_cap_xm. Both pumps are off (~6 mA), so cap to
+ * CPFIX_SL_START_MA instead of requesting 4500-4960 mA from a 20 W charger / power bank. */
+static int cpfix_pre_p18_init_ma(struct kprobe *p, struct pt_regs *r)
+{
+	bool on = cpfix_on(p);
+	int ma, nma;
+
+	if (!READ_ONCE(cpfix_armed))
+		return 0;
+	ma = (int)r->regs[3];
+	nma = cpfix_sl_start_ma(on && READ_ONCE(cp_source_limit), ma);
+	if (nma != ma)
+		set_w(r, 3, (u32)nma);
 	return 0;
 }
 
 static ssize_t startup_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
 {
 	struct cpfix_start_sample s;
-	unsigned long irq, scans, recoveries;
+	unsigned long irq, scans, recoveries, sm_holds;
 	long age;
 	int action, failures, ret, apply;
 	raw_spin_lock_irqsave(&cp_start_lock, irq);
 	s = cp_start.published;
 	action = cp_start.published_action; failures = cp_start.failures; ret = cp_start.last_ret;
 	apply = cp_start.published_apply; scans = cp_start.scans; recoveries = cp_start.recoveries;
+	sm_holds = cp_start.single_master_holds;
 	age = cp_start.published_available ?
 		(long)jiffies_to_msecs(jiffies - cp_start.published_stamp) : -1;
 	raw_spin_unlock_irqrestore(&cp_start_lock, irq);
 	return scnprintf(buf, PAGE_SIZE,
 		"state=%d mode=%d pd_type=%d bypass=%d valid=%#x converter=%02x,%02x enabled=%u "
 		"vbus=%d cp_vbat=%d bms_vbat=%d request=%d action=%d apply=%d "
-		"failures=%d pd_ret=%d scans=%lu recoveries=%lu age_ms=%ld\n",
+		"failures=%d pd_ret=%d scans=%lu recoveries=%lu single_master=%lu age_ms=%ld\n",
 		s.state, s.mode, s.pd_type, s.bypass, s.valid, s.converter[0], s.converter[1], s.enabled,
 		s.vbus, s.cp_vbat, s.bms_vbat, s.request, action, apply, failures, ret,
-		scans, recoveries, age);
+		scans, recoveries, sm_holds, age);
 }

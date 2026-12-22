@@ -30,7 +30,7 @@
 	X(cv_hold_mv, 20, 5, 50, 0)                    \
 	X(hvchg_icl_ma, 2000, 500, 2000, 0)            \
 	X(sreset_limit, 3, 2, 10, 1)                   \
-	X(pd_recovery, 1, 0, 1, 0)                     \
+	X(pd_recovery, 0, 0, 1, 0)                     \
 	X(source_limit, 1, 0, 1, 0)                    \
 	X(tcpc_rx_fast, 1, 0, 1, 0)
 
@@ -410,6 +410,12 @@ cpfix_pdr_step(struct cpfix_pdr *s, int on, int apdo_seen, enum cpfix_pdr_link l
 #define CPFIX_SL_PROBE_RISE_MV 100	/* probe judged once this much of it is visible */
 #define CPFIX_SL_TRACK_MA 300		/* request <= session IBUS high + this (PPS CL accuracy 150 + noise) */
 #define CPFIX_SL_TRACK_FLOOR_MA 1500	/* ... and never below this (TUNE starts near 0.75 A) */
+#define CPFIX_SL_START_MA 2000		/* INIT_VBUS safe startup cap while charge pumps are off */
+
+static inline int cpfix_sl_start_ma(int on, int ma)
+{
+	return on && ma > CPFIX_SL_START_MA ? CPFIX_SL_START_MA : ma;
+}
 #define CPFIX_SL_IBUS_SANE_MA 8000	/* DT max_ibus 6200; a larger total_ibus is a read error */
 
 enum cpfix_sl_mode { CP_SL_FREE, CP_SL_HOLD, CP_SL_PROBE };

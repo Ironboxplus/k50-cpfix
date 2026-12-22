@@ -75,6 +75,8 @@ def main() -> None:
     ap.add_argument("--p14-bias", type=int, default=0)
     ap.add_argument("--p15-bias", type=int, default=0)
     ap.add_argument("--p16-bias", type=int, default=0)
+    ap.add_argument("--p17-bias", type=int, default=0)
+    ap.add_argument("--p18-bias", type=int, default=0)
     args = ap.parse_args()
 
     pts = {p["id"]: p for p in parse_def(args.def_path)}
@@ -141,7 +143,25 @@ def main() -> None:
         if pe_names.get(idx) != want:
             raise SystemExit(f"FAIL pe_state_name[{idx}]={pe_names.get(idx)!r}, want {want!r}")
 
-    print("stability contract verified (P13, P14, P15, P16)")
+    # P17: TUNE single-master continuation when slave pump drops out at low current
+    p17_off = pts["P17"]["offset"] + args.p17_bias
+    require(pdm, cc, p17_off - 0x18, 0xb9421a61, "P17 ldr w1, [x19, #0x218]")
+    require(pdm, cc, p17_off - 0x14, 0x71000c3f, "P17 cmp w1, #3 (TUNE)")
+    require(pdm, cc, p17_off - 0x0c, 0x39489a62, "P17 ldrb w2, [x19, #0x226] (master_en)")
+    require(pdm, cc, p17_off - 0x08, 0x34000622, "P17 cbz w2, hold")
+    require(pdm, cc, p17_off - 0x04, 0x3948a268, "P17 ldrb w8, [x19, #0x228] (slave_en)")
+    require(pdm, cc, p17_off, 0x340005e8, "P17 cbz w8, hold")
+    require(pdm, cc, p17_off + 0x04, 0xb9400368, "P17 next insn overwrites w8")
+
+    # P18: INIT_VBUS step request current cap before adapter_dev_set_cap_xm
+    p18_off = pts["P18"]["offset"] + args.p18_bias
+    require(pdm, sm, p18_off - 0x08, 0x1a8bb103, "P18 csel w3, w8, w11, lt")
+    require(pdm, sm, p18_off - 0x04, 0x7100119f, "P18 cmp w12, #4 (APDO)")
+    require(pdm, sm, p18_off, 0xb9029263, "P18 str w3, [x19, #0x290]")
+    require(pdm, sm, p18_off + 0x04, 0x540003a1, "P18 b.ne skip")
+    require(pdm, sm, p18_off + 0x10, 0x52800061, "P18 mov w1, #3")
+
+    print("stability contract verified (P13, P14, P15, P16, P17, P18)")
 
 
 if __name__ == "__main__":

@@ -36,7 +36,7 @@ static void test_param_table(void)
 		{ "cv_hold_mv", 20, 5, 50, 0 },
 		{ "hvchg_icl_ma", 2000, 500, 2000, 0 },
 		{ "sreset_limit", 3, 2, 10, 1 },
-		{ "pd_recovery", 1, 0, 1, 0 },		/* emergency off-switch only */
+		{ "pd_recovery", 0, 0, 1, 0 },		/* manual opt-in only; off by default */
 		{ "source_limit", 1, 0, 1, 0 },		/* P12, off-switch */
 		{ "tcpc_rx_fast", 1, 0, 1, 0 },		/* R1-R4, off-switch */
 	};

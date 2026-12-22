@@ -121,8 +121,10 @@ static int cpfix_pre_p11_tune_failed(struct kprobe *p, struct pt_regs *r)
 	set_w(r, 0, CPFIX_ADAPTER_REJECT);
 	/* S12 has just recorded this call as a failed setpoint for the startup guard. */
 	raw_spin_lock_irqsave(&cp_start_lock, irq);
-	if (cp_start_owned(r->regs[19]))
+	if (cp_start_owned(r->regs[19])) {
 		cp_start.request_failed = cpfix_start_pd_failed(cp_start.last_ret, 1);
+		cp_start.req_fail_streak = 0;
+	}
 	raw_spin_unlock_irqrestore(&cp_start_lock, irq);
 	return 0;
 }

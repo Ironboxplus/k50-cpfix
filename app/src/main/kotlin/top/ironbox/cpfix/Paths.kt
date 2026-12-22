@@ -53,6 +53,23 @@ object Paths {
     val poll: List<String> =
         live.filterNot { it.startsWith("$ADAPTER/") } + status.values + listOf(FV_EFFECTIVE, CLAMP, USB_ONLINE)
 
+    const val BATTERY_STATUS = "$BATTERY/status"
+
+    /** Minimal sysfs set polled by the ongoing charging-power notification service. */
+    val notifyPoll: List<String> = listOf(
+        BATTERY_STATUS,
+        "$BATTERY/voltage_now",
+        "$BATTERY/current_now",
+        "$BATTERY/temp",
+        "$BATTERY/capacity",
+        "$CP_MASTER/cp_vbus",
+        "$CP_MASTER/cp_ibus",
+        "$CP_SLAVE/cp_vbus",
+        "$CP_SLAVE/cp_ibus",
+        USB_ONLINE,
+        "$CPFIX/startup",
+    )
+
     /** The charger's PDOs, read when the page opens and every 10 s after. */
     val pdos: List<String> = (1..PDO_COUNT).map { pdo(it) }
 }
