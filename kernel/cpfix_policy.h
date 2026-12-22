@@ -687,10 +687,10 @@ static inline int cpfix_cv_step_diff(int on, int diff_mv, int hold_mv)
  * Neither helper raises fv_ceiling_mv, alters P13 cv_hold_mv, touches <=0/downward steps,
  * or boosts in 1:1 bypass mode or while source_limit sees a stalled/held adapter.
  */
-#define CPFIX_RAMP_VBAT_FAST2_MV 50
-#define CPFIX_RAMP_VBAT_FAST5_SPAN_MV 100	/* step=5 when diff > floor + 100 (150 mV default) */
+#define CPFIX_RAMP_VBAT_FAST2_MV 70
+#define CPFIX_RAMP_VBAT_FAST5_SPAN_MV 100	/* step=5 when diff > floor + 100 (170 mV default) */
 #define CPFIX_RAMP_IBAT_FAST2_MA 500
-#define CPFIX_RAMP_IBAT_FAST5_MA 1500
+#define CPFIX_RAMP_IBAT_FAST5_MA 2000
 
 static inline int cpfix_vbat_ramp_diff(int on, int fast_ramp, int bypass, int sl_stalled,
 				       int diff_mv, int cv_hold_mv)

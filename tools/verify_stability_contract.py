@@ -16,6 +16,15 @@
        -> ldrb w8, [x19, #0x6e] (+0x31c) -> tbnz w8, #5 (+0x324),
        redirect tail +0x98c = strb w8, [x19, #0x3d], +0x990 = mov w0, #1,
        plus pd_hw_msg_name[7/8] and pe_state_name enum indices.
+  P17  pd_cp_manager:pdm_check_condition+0x29c
+       TUNE single-master SC8551 continuation when slave drops out at low current.
+  P18  pd_cp_manager:pdm_main_sm+0x1018
+       INIT_VBUS request current cap before adapter_dev_set_cap_xm.
+  P19  pd_cp_manager:pdm_main_sm+0xf7c
+       vbatt_step ramp thresholds (cmp w9, #0x190 / #0xc8) feeding str w9, [x19, #0x284].
+  P20  pd_cp_manager:pdm_main_sm+0xd8c
+       ibatt_step headroom thresholds (cmp w8, w9 / #0xfa0) feeding str w8, [x19, #0x280],
+       plus cp_work_mode (+0x2d0) and bypass_enable (+0x22a) guards.
 """
 import argparse
 import struct
@@ -165,27 +174,40 @@ def main() -> None:
 
     # P19: high-voltage vbatt_step ramp thresholds before P13
     p19_off = pts["P19"]["offset"] + args.p19_bias
+    require(pdm, sm, p19_off - 0x0c, 0xb9426269, "P19 ldr w9, [x19, #0x260] (vbatt)")
     require(pdm, sm, p19_off - 0x04, 0x4b090329, "P19 sub w9, w25, w9")
     require(pdm, sm, p19_off, 0x7106413f, "P19 cmp w9, #0x190 (400 mV)")
     require(pdm, sm, p19_off + 0x04, 0x5400006d, "P19 b.le +0xf8c")
     require(pdm, sm, p19_off + 0x08, 0x528000a9, "P19 mov w9, #5")
+    require(pdm, sm, p19_off + 0x0c, 0x14000070, "P19 b +0x1148 (store vbatt_step)")
     require(pdm, sm, p19_off + 0x10, 0x7103213f, "P19 cmp w9, #0xc8 (200 mV)")
     require(pdm, sm, p19_off + 0x14, 0x5400006d, "P19 b.le +0xf9c")
     require(pdm, sm, p19_off + 0x18, 0x52800049, "P19 mov w9, #2")
+    require(pdm, sm, p19_off + 0x1c, 0x1400006c, "P19 b +0x1148 (store vbatt_step)")
     require(pdm, sm, p19_off + 0x20, 0x7100153f, "P19 -> P13 cmp w9, #5")
+    require(pdm, sm, p19_off + 0x1cc, 0xb9028669, "P19 str w9, [x19, #0x284] (vbatt_step)")
 
     # P20: low-FCC ibatt_step ramp thresholds (+0x22a bypass_enable & +0x2d0 cp_work_mode)
     p20_off = pts["P20"]["offset"] + args.p20_bias
     require(pdm, sm, p20_off - 0x144, 0xb942d268, "P20 ldr w8, [x19, #0x2d0] (cp_work_mode)")
+    require(pdm, sm, p20_off - 0x134, 0x7100051f, "P20 cmp w8, #1 (2:1 mode)")
+    require(pdm, sm, p20_off - 0x12c, 0x7100011f, "P20 cmp w8, #0 (4:1 mode)")
     require(pdm, sm, p20_off - 0xb4, 0x3948aa69, "P20 ldrb w9, [x19, #0x22a] (bypass_enable)")
+    require(pdm, sm, p20_off - 0x18, 0x4b0a03e8, "P20 neg w8, w10 (-ibatt)")
+    require(pdm, sm, p20_off - 0x14, 0x4b0b012b, "P20 sub w11, w9, w11 (fcc - gap)")
+    require(pdm, sm, p20_off - 0x10, 0x6b08017f, "P20 cmp w11, w8")
+    require(pdm, sm, p20_off - 0x0c, 0x540003ad, "P20 b.le +0xdf4 (excludes <=0)")
     require(pdm, sm, p20_off - 0x08, 0x0b0a0168, "P20 add w8, w11, w10 (ibatt headroom)")
     require(pdm, sm, p20_off - 0x04, 0x5282ee09, "P20 mov w9, #0x1770 (6000 mA)")
     require(pdm, sm, p20_off, 0x6b09011f, "P20 cmp w8, w9")
     require(pdm, sm, p20_off + 0x04, 0x54000c0d, "P20 b.le +0xf10")
     require(pdm, sm, p20_off + 0x08, 0x528000a8, "P20 mov w8, #5")
+    require(pdm, sm, p20_off + 0x0c, 0x14000076, "P20 b +0xf70 (store ibatt_step)")
     require(pdm, sm, p20_off + 0x184, 0x713e811f, "P20 cmp w8, #0xfa0 (4000 mA)")
     require(pdm, sm, p20_off + 0x188, 0x52800028, "P20 mov w8, #1")
     require(pdm, sm, p20_off + 0x18c, 0x1a88d508, "P20 cinc w8, w8, gt")
+    require(pdm, sm, p20_off + 0x190, 0x14000015, "P20 b +0xf70 (store ibatt_step)")
+    require(pdm, sm, p20_off + 0x1e8, 0xb9028268, "P20 str w8, [x19, #0x280] (ibatt_step)")
 
     print("stability contract verified (P13, P14, P15, P16, P17, P18, P19, P20)")
 

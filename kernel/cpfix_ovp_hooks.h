@@ -49,22 +49,28 @@ static int cpfix_pre_p13_cv_hold(struct kprobe *p, struct pt_regs *r)
 	return 0;
 }
 
-static inline bool cpfix_ramp_bypass(unsigned long base)
+static inline bool cpfix_ramp_unsafe(unsigned long base)
 {
-	return READ_ONCE(*(u8 *)(base + 0x22a)) || cp_start_int(base, 0x2d0) == 2;
+	int mode = cp_start_int(base, 0x2d0);
+	bool single_master = READ_ONCE(*(u8 *)(base + 0x226)) &&
+			     !READ_ONCE(*(u8 *)(base + 0x228));
+
+	/* Fail closed on 1:1 bypass, unknown cp_work_mode (vendor maps !=0/1 to 1:1),
+	 * or single-master SC8551 (P17) where one die carries the full bus current. */
+	return READ_ONCE(*(u8 *)(base + 0x22a)) || (mode != 0 && mode != 1) || single_master;
 }
 
 /* P19 pd_cp_manager:pdm_main_sm+0xf7c `cmp w9, #0x190`: w9 = vbat_limit - vbatt */
 static int cpfix_pre_p19_vbat_ramp(struct kprobe *p, struct pt_regs *r)
 {
-	int diff, ndiff, bypass, stalled;
+	int diff, ndiff, unsafe, stalled;
 
 	if (!cpfix_on(p) || !READ_ONCE(cp_fast_ramp))
 		return 0;
-	bypass = cpfix_ramp_bypass(r->regs[19]);
+	unsafe = cpfix_ramp_unsafe(r->regs[19]);
 	stalled = READ_ONCE(cp_source_limit) && atomic_read(&cpfix_sl_stalled);
 	diff = (s32)(u32)r->regs[9];
-	ndiff = cpfix_vbat_ramp_diff(1, 1, bypass, stalled, diff, READ_ONCE(cp_cv_hold_mv));
+	ndiff = cpfix_vbat_ramp_diff(1, 1, unsafe, stalled, diff, READ_ONCE(cp_cv_hold_mv));
 	if (ndiff != diff) {
 		set_w(r, 9, (u32)ndiff);
 		atomic_long_inc(&cp_ovp.vbat_ramp_boosts);
@@ -75,14 +81,14 @@ static int cpfix_pre_p19_vbat_ramp(struct kprobe *p, struct pt_regs *r)
 /* P20 pd_cp_manager:pdm_main_sm+0xd8c `cmp w8, w9`: w8 = (target_fcc - gap) - (-ibatt) > 0 */
 static int cpfix_pre_p20_ibat_ramp(struct kprobe *p, struct pt_regs *r)
 {
-	int diff, ndiff, bypass, stalled;
+	int diff, ndiff, unsafe, stalled;
 
 	if (!cpfix_on(p) || !READ_ONCE(cp_fast_ramp))
 		return 0;
-	bypass = cpfix_ramp_bypass(r->regs[19]);
+	unsafe = cpfix_ramp_unsafe(r->regs[19]);
 	stalled = READ_ONCE(cp_source_limit) && atomic_read(&cpfix_sl_stalled);
 	diff = (s32)(u32)r->regs[8];
-	ndiff = cpfix_ibat_ramp_diff(1, 1, bypass, stalled, diff);
+	ndiff = cpfix_ibat_ramp_diff(1, 1, unsafe, stalled, diff);
 	if (ndiff != diff) {
 		set_w(r, 8, (u32)ndiff);
 		atomic_long_inc(&cp_ovp.ibat_ramp_boosts);

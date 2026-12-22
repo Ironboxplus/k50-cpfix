@@ -57,7 +57,7 @@ static int cpfix_pre_p12_request(struct kprobe *p, struct pt_regs *r)
 		cp_sl.track_logged = true;
 		first_track = true;
 	}
-	atomic_set(&cpfix_sl_stalled, cp_sl.s.mode != CP_SL_FREE || cp_sl.s.n >= 2);
+	atomic_set(&cpfix_sl_stalled, cp_sl.s.mode != CP_SL_FREE);
 	raw_spin_unlock_irqrestore(&cp_sl_lock, irq);
 	/* transitions only: a few lines per TUNE session at most */
 	if (first_track)
