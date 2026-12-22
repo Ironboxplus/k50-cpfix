@@ -1,7 +1,9 @@
 package top.ironbox.cpfix
 
 import android.Manifest
+import android.content.Intent
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -14,7 +16,6 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
-import com.topjohnwu.superuser.Shell
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
@@ -29,10 +30,6 @@ import top.ironbox.cpfix.ui.PageState
 
 class MainActivity : ComponentActivity() {
     companion object {
-        init {
-            Shell.setDefaultBuilder(Shell.Builder.create().setTimeout(10))
-        }
-
         private const val POLL_MS = 1000L
         private const val STATIC_EVERY = 10
         private const val LOG_LINES = 50
@@ -41,12 +38,14 @@ class MainActivity : ComponentActivity() {
     private var root by mutableStateOf<Boolean?>(null)
     private var page by mutableStateOf<PageState?>(null)
     private var notifyOn by mutableStateOf(false)
+    private var askedNotifyOnce = false
     private val repo = Repository()
     private val writes = Mutex()
 
     private val requestNotifyPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
+        askedNotifyOnce = true
         if (granted) {
             PowerNotifyPrefs.setEnabled(this, true)
             notifyOn = true
@@ -87,11 +86,19 @@ class MainActivity : ComponentActivity() {
             notifyOn = false
             page?.notifyEnabled = false
             PowerNotifyService.stop(this)
+            PowerMonitorJobService.syncSchedule(this)
         } else if (PowerNotifyService.hasPermission(this)) {
             PowerNotifyPrefs.setEnabled(this, true)
             notifyOn = true
             page?.notifyEnabled = true
             PowerNotifyService.sync(this)
+        } else if (askedNotifyOnce && !shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)) {
+            runCatching {
+                startActivity(
+                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, packageName),
+                )
+            }
         } else {
             requestNotifyPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }

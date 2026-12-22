@@ -98,6 +98,12 @@ jobs:
       image: ghcr.io/ylarod/ddk-min:android12-5.10-20260828
     steps:
       - uses: actions/checkout@v7
+      - name: Cache patched DDK modpost
+        id: modpost-cache
+        uses: actions/cache@v4
+        with:
+          path: .cache/modpost
+          key: ddk-modpost-${{ env.DDK_IMAGE }}-v1
       - name: Restore upstream modpost symbol attribution
         run: |
           set -eu
@@ -106,11 +112,15 @@ jobs:
           # depends=, and a CONFIG_MODVERSIONS kernel refuses the module. Put the line back.
           SRC=/opt/ddk/src/android12-5.10
           MP=$SRC/scripts/mod/modpost.c
-          grep -nE 'check_exports\(mod\);|s->module = exp->module;' "$MP" || true
-          if grep -qE '^[[:space:]]*//[[:space:]]*s->module = exp->module;' "$MP"; then
+          if [ -x .cache/modpost/modpost ]; then
+            cp .cache/modpost/modpost "$KDIR/scripts/mod/modpost"
+            echo "restored patched modpost from cache"
+          elif grep -qE '^[[:space:]]*//[[:space:]]*s->module = exp->module;' "$MP"; then
             sed -i -E 's#^([[:space:]]*)//[[:space:]]*(s->module = exp->module;)#\1\2#' "$MP"
             grep -nE 's->module = exp->module;' "$MP"
             make -C "$SRC" O="$KDIR" modules_prepare -j"$(nproc)"
+            mkdir -p .cache/modpost
+            cp "$KDIR/scripts/mod/modpost" .cache/modpost/modpost
           else
             echo "modpost already attributes symbols"
           fi
@@ -153,6 +163,13 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
+      - name: Cache pip wheelhouse
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: pip-linux-py313-pyelftools-0.32
+          restore-keys: |
+            pip-linux-py313-
       - run: pip install pyelftools==0.32
       - uses: actions/download-artifact@v8
         if: needs.kernel-build.result == 'success'
@@ -317,6 +334,18 @@ jobs:
           distribution: temurin
           java-version: "21"
       - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: false
+      - name: Cache Android SDK 37 platform, build-tools, and AGP build cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.android/build-cache
+            ${{ env.ANDROID_HOME }}/platforms/android-37*
+            ${{ env.ANDROID_HOME }}/build-tools
+          key: android-sdk37-${{ hashFiles('app/build.gradle.kts', 'app/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            android-sdk37-
       - name: Keystore
         env:
           SIGNING_KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE_B64 }}
@@ -334,7 +363,7 @@ jobs:
           VERSION_NAME: ${{ needs.select.outputs.version }}
         run: |
           export VERSION_CODE=$(git rev-list --count HEAD)
-          ./gradlew --no-daemon testDebugUnitTest assembleRelease
+          ./gradlew --no-daemon --build-cache testDebugUnitTest assembleRelease
       - name: Test counts
         if: always()
         run: |

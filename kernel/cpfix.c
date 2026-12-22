@@ -484,7 +484,8 @@ static ssize_t patches_show(struct kobject *kobj, struct kobj_attribute *attr, c
 		struct cpfix_point *pt = &cpfix_points[i];
 		const char *point_state = state;
 
-		if (pt->id[0] == 'S' && READ_ONCE(cp_enable) && !READ_ONCE(cp_startup_guard))
+		if (pt->id[0] == 'S' && READ_ONCE(cp_enable) && !READ_ONCE(cp_startup_guard) &&
+		    !(pt->handler == cpfix_pre_start_first && READ_ONCE(cp_source_limit)))
 			point_state = "observe";
 		/* P11a only records; P11b/P11c change a register only with a soft-reset budget */
 		if (pt->handler == cpfix_pre_p11_capture && READ_ONCE(cp_enable))

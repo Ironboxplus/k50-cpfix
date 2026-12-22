@@ -40,6 +40,11 @@ static int cpfix_pre_p12_request(struct kprobe *p, struct pt_regs *r)
 	tracked = cp_sl.s.tracked;
 	cpfix_sl_step(&cp_sl.s, on && READ_ONCE(cp_source_limit), mv, ma, cp_start_int(base, 0x28c),
 		      vbus, ibus, jiffies_to_msecs(jiffies), &omv, &oma);
+	/* Hard single-master safety cap: when slave pump is off (enabled == 1), never
+	 * ask the charger for more than CP_START_SINGLE_MASTER_MAX_MA on one SC8551 die. */
+	if (on && READ_ONCE(*(u8 *)(base + 0x226)) && !READ_ONCE(*(u8 *)(base + 0x228)) &&
+	    oma > CP_START_SINGLE_MASTER_MAX_MA)
+		oma = CP_START_SINGLE_MASTER_MAX_MA;
 	cp_sl.last_req = mv;
 	cp_sl.last_ma = ma;
 	cp_sl.last_out_mv = omv;

@@ -13,6 +13,8 @@ object Root {
 
     suspend fun dump(paths: List<String>): Map<String, String> = parseDump(run(dumpCommand(paths)).out)
 
+    suspend fun dumpFast(paths: List<String>): Map<String, String> = parseDump(run(dumpCommandFast(paths)).out)
+
     suspend fun read(path: String): String = run("cat '$path' 2>/dev/null").out.joinToString("\n")
 
     suspend fun tail(path: String, lines: Int): List<String> = run("tail -n $lines '$path' 2>/dev/null").out

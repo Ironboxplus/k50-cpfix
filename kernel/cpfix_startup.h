@@ -12,7 +12,7 @@ struct cpfix_start_sample {
 	int state, mode, pd_type, bypass;
 	unsigned int valid; /* bit 0 VBUS, 1 VBAT, 2/3 enable reads, 4/5 converter reads */
 	unsigned int converter[2], enabled;
-	int vbus, cp_vbat, bms_vbat;
+	int vbus, cp_vbat, bms_vbat, total_ibus;
 	int request, min_request, max_request, low_gap, high_gap;
 	int init_count, enable_count, request_failed;
 };
@@ -24,22 +24,34 @@ struct cpfix_start_sample {
 #define CP_SC_FAULT 0xcbU
 #define CP_START_BACKOFF_STAGES 3
 #define CP_START_INIT_FAIL_MAX 3
+#define CP_START_SINGLE_MASTER_MAX_MA 2500
+#define CP_START_SINGLE_MASTER_MAX_VBAT 4380
 
-static inline int cpfix_start_master_switching(const struct cpfix_start_sample *s)
+static inline int cpfix_start_single_master_ok(const struct cpfix_start_sample *s)
 {
-	return (s->enabled & 1U) && (s->converter[0] & CP_SC_SWITCHING) &&
-		!(s->converter[0] & (CP_SC_ERRORHI | CP_SC_ERRORLO));
+	return s->mode == 1 && !s->bypass && s->enabled == 1U &&
+		(s->converter[0] & CP_SC_SWITCHING) &&
+		!(s->converter[0] & (CP_SC_ERRORHI | CP_SC_ERRORLO)) &&
+		s->total_ibus >= 0 && s->total_ibus <= CP_START_SINGLE_MASTER_MAX_MA &&
+		s->cp_vbat > 0 && s->cp_vbat <= CP_START_SINGLE_MASTER_MAX_VBAT;
 }
 
 /* P17: allow TUNE to stay active on the master SC8551 alone when the slave drops out
- * at low current (e.g. 1-2% SOC, sibus ~160-185 mA), as long as neither chip reports
- * a real hardware fault (CP_SC_FAULT) and master is actively switching. */
+ * at low current (e.g. 1-2% SOC, sibus ~160-185 mA), ONLY in verified 2:1 non-bypass
+ * mode, with zero CP_SC_FAULT bits, and strictly below the single-chip IBUS/VBAT ceiling
+ * so slave OCP/OVP faults are never masked and one die is never overloaded. */
 static inline int cpfix_p17_allow_single_master(int on, int slave_en, int sample_fresh,
-						unsigned int c0, unsigned int c1)
+						int mode, int bypass,
+						unsigned int c0, unsigned int c1,
+						int total_ibus, int cp_vbat)
 {
-	if (!on || slave_en || !sample_fresh)
+	if (!on || slave_en || !sample_fresh || mode != 1 || bypass)
 		return 0;
 	if ((c0 | c1) & CP_SC_FAULT)
+		return 0;
+	if (total_ibus < 0 || total_ibus > CP_START_SINGLE_MASTER_MAX_MA)
+		return 0;
+	if (cp_vbat <= 0 || cp_vbat > CP_START_SINGLE_MASTER_MAX_VBAT)
 		return 0;
 	return (c0 & CP_SC_SWITCHING) && !(c0 & (CP_SC_ERRORHI | CP_SC_ERRORLO));
 }
@@ -84,7 +96,7 @@ cpfix_start_decide(const struct cpfix_start_sample *s)
 		return action;
 	}
 	if (s->state == 3) {
-		if (s->enabled == 1 && cpfix_start_master_switching(s))
+		if (cpfix_start_single_master_ok(s))
 			return CP_START_KEEP;
 		if (status & (CP_SC_ERRORHI | CP_SC_ERRORLO))
 			return CP_START_RECOVER;
@@ -98,11 +110,7 @@ cpfix_start_decide(const struct cpfix_start_sample *s)
 	if (s->enabled == 3 && (s->converter[0] & CP_SC_SWITCHING) &&
 	    (s->converter[1] & CP_SC_SWITCHING))
 		return CP_START_KEEP;
-	if (s->state == 2 && s->enable_count < 4)
-		return CP_START_WAIT;
-	if (s->state == 2 && s->enabled == 1 && cpfix_start_master_switching(s))
-		return CP_START_KEEP;
-	return CP_START_RECOVER;
+	return s->state == 2 && s->enable_count < 4 ? CP_START_WAIT : CP_START_RECOVER;
 }
 
 /* A PD result that the guard treats as a failed setpoint. MTK_ADAPTER_REJECT (3) is

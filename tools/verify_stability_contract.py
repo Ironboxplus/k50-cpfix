@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify the surrounding vendor ARM64 contracts for P13, P14, P15, and P16.
+"""Verify the surrounding vendor ARM64 contracts for P13, P14, P15, P16, P17, and P18.
 
   P13  pd_cp_manager:pdm_main_sm+0xf9c
        sub w9, w25, w9 (+0xf78) -> cmp w9, #5 (+0xf9c) -> cmn w9, #2 (+0xfac)

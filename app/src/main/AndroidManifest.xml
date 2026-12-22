@@ -6,6 +6,7 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <application
+        android:name=".CpfixApp"
         android:label="@string/app_name"
         android:theme="@android:style/Theme.Material.NoActionBar"
         android:allowBackup="false"
@@ -28,12 +29,15 @@
                 android:value="Display live USB-C and battery charging wattage in an ongoing notification while plugged in" />
         </service>
 
+        <service
+            android:name=".PowerMonitorJobService"
+            android:permission="android.permission.BIND_JOB_SERVICE"
+            android:exported="false" />
+
         <receiver
-            android:name=".PowerConnectionReceiver"
-            android:exported="true">
+            android:name=".PowerBootReceiver"
+            android:exported="false">
             <intent-filter>
-                <action android:name="android.intent.action.ACTION_POWER_CONNECTED" />
-                <action android:name="android.intent.action.ACTION_POWER_DISCONNECTED" />
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
             </intent-filter>
         </receiver>

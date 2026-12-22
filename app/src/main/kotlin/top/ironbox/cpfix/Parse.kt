@@ -89,6 +89,11 @@ fun dumpCommand(paths: List<String>): String =
     "for f in ${paths.joinToString(" ") { "'$it'" }}; do " +
         "echo \"\$f=\$(head -c 256 \"\$f\" 2>/dev/null | head -n 1)\"; done"
 
+/** Zero-fork builtin reader for lightweight notification polling (avoids spawning 22 head processes/tick). */
+fun dumpCommandFast(paths: List<String>): String =
+    "for f in ${paths.joinToString(" ") { "'$it'" }}; do " +
+        "IFS= read -r v < \"\$f\" 2>/dev/null && printf '%s=%s\\n' \"\$f\" \"\$v\"; done"
+
 data class Live(
     val batteryMv: Int?,
     /** Positive while charging (current_now is negative then). */

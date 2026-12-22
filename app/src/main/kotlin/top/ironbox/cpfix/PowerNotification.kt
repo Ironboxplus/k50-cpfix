@@ -1,6 +1,7 @@
 package top.ironbox.cpfix
 
 import java.util.Locale
+import kotlin.math.abs
 
 /** Formatted content of the ongoing charging-power notification (pure Kotlin, JVM-tested). */
 data class PowerNotice(
@@ -31,8 +32,6 @@ fun formatPowerNotice(raw: Map<String, String>, fallbackCharging: Boolean? = nul
         else -> (live.batteryChargeMa ?: 0) > 0
     }
 
-    val pumpsRunning = startup["state"] == Status.STATE_TUNE
-    val enabledMask = startup["enabled"]?.toIntOrNull()
     val inMw = live.cpInputMw
     val batMw = live.batteryMw
     val vbusMv = live.cpMasterVbusMv ?: live.cpSlaveVbusMv
@@ -42,9 +41,17 @@ fun formatPowerNotice(raw: Map<String, String>, fallbackCharging: Boolean? = nul
     val soc = live.soc
     val tempDc = live.batteryTemp
 
+    // Support both cpfix-loaded startup status and stock fast-charging when cpfix.ko is unloaded.
+    val pumpsRunning = if (startup.isNotEmpty()) {
+        startup["state"] == Status.STATE_TUNE
+    } else {
+        (inMw ?: 0L) >= 2000L && (ibusMa ?: 0) >= 200
+    }
+    val enabledMask = startup["enabled"]?.toIntOrNull()
+
     if (!isCharging) {
         val parts = buildList {
-            if (batMw != null) add(String.format(Locale.US, "功耗 %.1f W", kotlin.math.abs(batMw) / 1000.0))
+            if (batMw != null) add(String.format(Locale.US, "功耗 %.1f W", abs(batMw) / 1000.0))
             if (soc != null) add("$soc%")
             if (tempDc != null) add(String.format(Locale.US, "%.1f°C", tempDc / 10.0))
         }
@@ -60,17 +67,18 @@ fun formatPowerNotice(raw: Map<String, String>, fallbackCharging: Boolean? = nul
         if (usePumpInput) {
             val mode = if (enabledMask == 1) "单泵快充" else "快充"
             append(String.format(Locale.US, "%s %.1f W", mode, inMw / 1000.0))
-            if (batMw != null && batMw > 0L) {
+            if (batMw != null && batMw >= 50L) {
                 append(String.format(Locale.US, "（入电 %.1f W）", batMw / 1000.0))
             }
         } else if (isFull) {
             append("已充满")
         } else if (batMw != null) {
             val w = batMw / 1000.0
-            if (w >= 0.05) {
-                append(String.format(Locale.US, "充电 %.1f W", w))
+            val cleanW = if (abs(w) < 0.05) 0.0 else w
+            if (cleanW >= 0.05) {
+                append(String.format(Locale.US, "充电 %.1f W", cleanW))
             } else {
-                append(String.format(Locale.US, "充电中（净 %.1f W）", w))
+                append(String.format(Locale.US, "充电中（净 %.1f W）", cleanW))
             }
         } else {
             append("充电中")

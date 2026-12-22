@@ -142,6 +142,7 @@ static int cpfix_pre_start_dispatch(struct kprobe *p, struct pt_regs *r)
 	s->vbus = cp_start_int(base, 0x23c);
 	s->cp_vbat = cp_start_int(base, 0x240);
 	s->bms_vbat = cp_start_int(base, 0x260);
+	s->total_ibus = cp_start_int(base, 0x250);
 	s->request = cp_start_int(base, 0x28c);
 	s->enabled = !!READ_ONCE(*(u8 *)(base + 0x226)) |
 		(!!READ_ONCE(*(u8 *)(base + 0x228)) << 1);
@@ -322,19 +323,25 @@ static int cpfix_pre_p17_single_master(struct kprobe *p, struct pt_regs *r)
 	unsigned long irq, base = r->regs[19];
 	bool on = cpfix_on(p);
 	int allow = 0, first = 0, fresh = 0;
+	int mode = 0, bypass = 1, total_ibus = 0, cp_vbat = 0;
 	unsigned int c0 = 0, c1 = 0;
 
 	if (!READ_ONCE(cpfix_armed) || (u32)r->regs[8] != 0)
 		return 0;
+	total_ibus = cp_start_int(base, 0x250);
+	cp_vbat = cp_start_int(base, 0x240);
 	raw_spin_lock_irqsave(&cp_start_lock, irq);
 	if (cp_start_owned(base) &&
 	    !time_after(jiffies, cp_start.stamp + msecs_to_jiffies(1000)) &&
 	    (cp_start.sample.valid & 0x30U) == 0x30U) {
 		fresh = 1;
+		mode = cp_start.sample.mode;
+		bypass = cp_start.sample.bypass;
 		c0 = cp_start.sample.converter[0];
 		c1 = cp_start.sample.converter[1];
 	}
-	allow = cpfix_p17_allow_single_master(on && READ_ONCE(cp_startup_guard), 0, fresh, c0, c1);
+	allow = cpfix_p17_allow_single_master(on && READ_ONCE(cp_startup_guard), 0, fresh,
+					      mode, bypass, c0, c1, total_ibus, cp_vbat);
 	if (allow) {
 		cp_start.single_master_holds++;
 		first = cp_start.single_master_holds == 1;
@@ -344,7 +351,8 @@ static int cpfix_pre_p17_single_master(struct kprobe *p, struct pt_regs *r)
 		return 0;
 	set_w(r, 8, 1);
 	if (first)
-		pr_info("P17 keeping TUNE on master pump (slave off, converter=%02x,%02x)\n", c0, c1);
+		pr_info("P17 keeping TUNE on master pump (slave off, ibus=%d vbat=%d conv=%02x,%02x)\n",
+			total_ibus, cp_vbat, c0, c1);
 	return 0;
 }
 

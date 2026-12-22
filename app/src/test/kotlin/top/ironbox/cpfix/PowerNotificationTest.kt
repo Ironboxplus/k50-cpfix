@@ -79,4 +79,33 @@ class PowerNotificationTest {
         assertFalse(n.charging)
         assertEquals("未在充电", n.title)
     }
+
+    @Test
+    fun avoidsNegativeZeroAndSupportsStockFastChargeWithoutCpfixNode() {
+        val nearZero = mapOf(
+            Paths.BATTERY_STATUS to "Charging",
+            "${Paths.BATTERY}/voltage_now" to "4000000",
+            "${Paths.BATTERY}/current_now" to "5000", // -20 mW -> must format 0.0 W, not -0.0 W
+            "${Paths.BATTERY}/capacity" to "50",
+            Paths.USB_ONLINE to "1",
+        )
+        val n0 = formatPowerNotice(nearZero)
+        assertTrue(n0.charging)
+        assertFalse(n0.title.contains("-0.0"))
+        assertTrue(n0.title.contains("0.0 W"))
+
+        val stockPump = mapOf(
+            Paths.BATTERY_STATUS to "Charging",
+            "${Paths.BATTERY}/voltage_now" to "4200000",
+            "${Paths.BATTERY}/current_now" to "-4000000",
+            "${Paths.CP_MASTER}/cp_vbus" to "8600",
+            "${Paths.CP_MASTER}/cp_ibus" to "1200",
+            "${Paths.CP_SLAVE}/cp_vbus" to "8600",
+            "${Paths.CP_SLAVE}/cp_ibus" to "1200",
+            Paths.USB_ONLINE to "1",
+        )
+        val n1 = formatPowerNotice(stockPump)
+        assertTrue(n1.title.startsWith("快充 20.6 W"))
+        assertTrue(dumpCommandFast(listOf("/a", "/b")).contains("read -r v"))
+    }
 }
