@@ -263,7 +263,7 @@ cpfix_start_step(struct cpfix_start_session *sess, const struct cpfix_start_samp
 		if (s->state >= 0 && s->state <= 3) {
 			v.action = CP_START_RECOVER;
 			v.ovr = CP_OVR_TERM_EXIT;
-		} else if (s->state == 4 && cur_exit_mode == 1) {
+		} else if (s->state == 4 && cur_exit_mode != 2) {
 			v.ovr = CP_OVR_TERM_EXIT;
 		}
 		return v;

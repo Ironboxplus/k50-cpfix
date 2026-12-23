@@ -743,12 +743,19 @@ static void test_pd_link_classifier(void)
 	EQ(cpfix_pd_link_classify(0, 1, 0, 0, 29, 99999, 1), CP_PD_UNKNOWN, "no tcpc -> UNKNOWN");
 	EQ(cpfix_pd_link_classify(1, 0, 1, 1, 34, 0, 0), CP_PD_DEAD, "detached -> DEAD");
 	EQ(cpfix_pd_link_classify(1, 1, 1, 1, 34, 0, 0), CP_PD_LIVE, "SNK_READY connected -> LIVE");
+	/* Post-attach / DPM / VDM states before dpm_reaction_update_pe_ready sets pe_ready=1 */
+	EQ(cpfix_pd_link_classify(1, 1, 0, 1, 34, 0, 0), CP_PD_TRANSIENT, "SNK_READY pe_ready=0 -> TRANSIENT, not DEAD");
+	EQ(cpfix_pd_link_classify(1, 1, 0, 1, 96, 0, 0), CP_PD_TRANSIENT, "D_UID_REQ(96) pe_ready=0 -> TRANSIENT");
+	EQ(cpfix_pd_link_classify(1, 1, 0, 1, 123, 0, 0), CP_PD_TRANSIENT, "D_UVDM_SEND(123) pe_ready=0 -> TRANSIENT");
+	EQ(cpfix_pd_link_classify(1, 1, 0, 1, 34, 4000, 0), CP_PD_DEAD, "SNK_READY pe_ready=0 >=4 s -> DEAD");
 	EQ(cpfix_pd_link_classify(1, 1, 0, 0, 29, 0, 1), CP_PD_DEAD, "SNK_DISC + fatal TCPM -> DEAD immediately");
 	EQ(cpfix_pd_link_classify(1, 1, 0, 0, 29, 1500, 0), CP_PD_DEAD, "SNK_DISC >=1.5 s -> DEAD");
 	EQ(cpfix_pd_link_classify(1, 1, 0, 0, 29, 200, 0), CP_PD_TRANSIENT, "brief SNK_DISC <1.5 s -> TRANSIENT");
 	EQ(cpfix_pd_link_classify(1, 1, 0, 0, 30, 500, 0), CP_PD_TRANSIENT, "SNK_WAIT_CAP 0.5 s -> TRANSIENT");
 	EQ(cpfix_pd_link_classify(1, 1, 0, 0, 30, 4000, 0), CP_PD_DEAD, "SNK_WAIT_CAP >=4 s -> DEAD");
 	EQ(cpfix_pd_link_classify(1, 1, 0, 0, 148, 0, 0), CP_PD_DEAD, "IDLE1 -> DEAD");
+	EQ(cpfix_pd_link_classify(1, 1, 0, 0, 140, 0, 0), CP_PD_DEAD, "ERR_RECOVERY -> DEAD");
+	EQ(cpfix_pd_link_classify(1, 1, 0, 0, 5, 0, 0), CP_PD_DEAD, "SRC_* (<28) -> DEAD");
 	EQ(cpfix_tcpm_is_fatal(-16), 1, "-16 INVALID_POLICY is fatal");
 	EQ(cpfix_tcpm_is_fatal(25), 1, "25 BKTOUT is fatal");
 	EQ(cpfix_tcpm_is_fatal(13), 1, "13 HReset0 is fatal");

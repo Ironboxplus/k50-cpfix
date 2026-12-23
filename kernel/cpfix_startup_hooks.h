@@ -145,6 +145,9 @@ static enum cpfix_pd_link cp_start_read_pd_link(unsigned long now_jiffies)
 		unready_ms = jiffies_to_msecs(now_jiffies - cp_start.unready_since);
 	} else {
 		cp_start.unready_active = false;
+		if (attach == CPFIX_TYPEC_ATTACHED_SNK && pe_ready && pd_conn &&
+		    !cpfix_pe_is_dead_state(pe_state))
+			cp_start.fatal_tcpm_seen = false;
 	}
 	return cpfix_pd_link_classify(1, attach, pe_ready, pd_conn, pe_state,
 				      unready_ms, cp_start.fatal_tcpm_seen ? 1 : 0);
@@ -379,7 +382,7 @@ static int cpfix_pre_start_pd_result(struct kprobe *p, struct pt_regs *r)
 	raw_spin_lock_irqsave(&cp_start_lock, irq);
 	if (cp_start_owned(r->regs[19]) && cp_start.sample.pd_type == 4) {
 		cp_start.last_ret = (int)r->regs[0];
-		if (cpfix_tcpm_is_fatal(raw_code))
+		if (cp_start.last_ret != 0 && cpfix_tcpm_is_fatal(raw_code))
 			cp_start.fatal_tcpm_seen = true;
 		cp_start.request_failed = cpfix_start_pd_fail_next(
 			cp_start.sample.state, cp_start.last_ret, raw_code, 0,

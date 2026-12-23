@@ -259,11 +259,8 @@ cpfix_pd_link_classify(int have_tcpc, int attach, int pe_ready, int pd_conn,
 		return CP_PD_DEAD;
 	if (unready_ms >= CPFIX_PD_DEAD_ANY_MS)
 		return CP_PD_DEAD;
-	if (cpfix_pe_renegotiating(attach, pe_state) ||
-	    pe_state == CPFIX_PE_SNK_START ||
-	    pe_state == CPFIX_PE_SNK_HRESET ||
-	    pe_state == CPFIX_PE_SNK_TRANS_DFT ||
-	    pe_state == CPFIX_PE_SNK_DISC)
+	if (pe_state == CPFIX_PE_SNK_DISC ||
+	    (pe_state >= CPFIX_PE_SNK_START && !cpfix_pe_is_dead_state(pe_state)))
 		return CP_PD_TRANSIENT;
 	return CP_PD_DEAD;
 }

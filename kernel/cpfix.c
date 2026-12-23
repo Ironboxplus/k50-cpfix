@@ -634,13 +634,9 @@ static int __init cpfix_init(void)
 	WRITE_ONCE(cpfix_psy_nb_ok, !ret);
 	if (ret)
 		pr_warn("power_supply_reg_notifier: %d, polling continuously\n", ret);
-	mutex_lock(&cpfix_lock);
-	WRITE_ONCE(cpfix_ready, true);
-	queue_delayed_work(system_power_efficient_wq, &cpfix_work, 0);	/* the init kick */
-	mutex_unlock(&cpfix_lock);
-
-	/* Acquire type_c_port0 synchronously before arming so S6/P11c/P15 see live PD
-	 * state from the very first cycle; cpfix_pdr_poll retries if not yet probed. */
+	/* Acquire type_c_port0 synchronously before starting the poll work and before
+	 * arming probes so there is no double lookup and S6/P11c/P15 see live PD state
+	 * from the very first cycle; cpfix_pdr_poll retries if not yet probed. */
 	if (!READ_ONCE(cpfix_tcpc)) {
 		struct tcpc_device *t = tcpc_dev_get_by_name(CPFIX_TCPC_NAME);
 
@@ -649,6 +645,11 @@ static int __init cpfix_init(void)
 			pr_info("pd_recovery: %s found\n", CPFIX_TCPC_NAME);
 		}
 	}
+	mutex_lock(&cpfix_lock);
+	WRITE_ONCE(cpfix_ready, true);
+	queue_delayed_work(system_power_efficient_wq, &cpfix_work, 0);	/* the init kick */
+	mutex_unlock(&cpfix_lock);
+
 	cpfix_ovp_attach();
 	WRITE_ONCE(cpfix_armed, true);
 	cpfix_rx_attach();

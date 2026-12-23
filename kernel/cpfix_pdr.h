@@ -25,33 +25,60 @@ static struct {
 	int last_ret;
 } cp_pdr;
 
-/* Process context: never trigger Type-C ErrorRecovery on an active PC/ADB data host. */
+/* Process context: never trigger Type-C ErrorRecovery on an active PC/ADB data host.
+ * On MTK K50, "usb" (mt_usb_get_property) rejects properties > 17 with -EINVAL, while
+ * "mtk_charger_type" (mt6375-chg) serves POWER_SUPPLY_PROP_USB_TYPE and _TYPE directly;
+ * fall back to refreshing "usb" ONLINE and inspecting psy->desc->type if needed. */
 static int cpfix_pdr_usb_data_host(void)
 {
 	union power_supply_propval v;
 	struct power_supply *psy;
-	int data = 0;
+	int data = 0, got = 0;
 
-	psy = power_supply_get_by_name("usb");
-	if (!psy)
-		return 0;
-	if (!power_supply_get_property(psy, POWER_SUPPLY_PROP_USB_TYPE, &v)) {
-		if (v.intval == POWER_SUPPLY_USB_TYPE_SDP ||
-		    v.intval == POWER_SUPPLY_USB_TYPE_CDP)
-			data = 1;
-	} else if (!power_supply_get_property(psy, POWER_SUPPLY_PROP_TYPE, &v)) {
-		if (v.intval == POWER_SUPPLY_TYPE_USB ||
-		    v.intval == POWER_SUPPLY_TYPE_USB_CDP)
-			data = 1;
+	psy = power_supply_get_by_name("mtk_charger_type");
+	if (psy) {
+		if (!power_supply_get_property(psy, POWER_SUPPLY_PROP_USB_TYPE, &v)) {
+			got = 1;
+			if (v.intval == POWER_SUPPLY_USB_TYPE_SDP ||
+			    v.intval == POWER_SUPPLY_USB_TYPE_CDP)
+				data = 1;
+		} else if (!power_supply_get_property(psy, POWER_SUPPLY_PROP_TYPE, &v)) {
+			got = 1;
+			if (v.intval == POWER_SUPPLY_TYPE_USB ||
+			    v.intval == POWER_SUPPLY_TYPE_USB_CDP)
+				data = 1;
+		}
+		power_supply_put(psy);
+		if (got)
+			return data;
 	}
-	power_supply_put(psy);
+	psy = power_supply_get_by_name("usb");
+	if (psy) {
+		if (!power_supply_get_property(psy, POWER_SUPPLY_PROP_ONLINE, &v) &&
+		    v.intval > 0 && psy->desc &&
+		    (psy->desc->type == POWER_SUPPLY_TYPE_USB ||
+		     psy->desc->type == POWER_SUPPLY_TYPE_USB_CDP))
+			data = 1;
+		power_supply_put(psy);
+	}
 	return data;
 }
 
 static void cpfix_pdr_work_fn(struct work_struct *work)
 {
+	unsigned long irq;
 	int ret = tcpm_typec_error_recovery(cpfix_tcpc);
 
+	/* Fast 25 ms CC-open re-attach can coalesce pdm_psy_change so S14 never fires;
+	 * clear startup_guard's terminated latch here without touching detaches. */
+	if (ret == 0) {
+		raw_spin_lock_irqsave(&cp_start_lock, irq);
+		cpfix_start_session_reset(&cp_start.sess);
+		cp_start.unready_active = false;
+		cp_start.fatal_tcpm_seen = false;
+		cp_start.published_terminated = false;
+		raw_spin_unlock_irqrestore(&cp_start_lock, irq);
+	}
 	mutex_lock(&cp_pdr_lock);
 	cp_pdr.last_ret = ret;
 	cp_pdr.ret_valid = true;
@@ -98,7 +125,10 @@ static void cpfix_pdr_poll(void)
 	on = READ_ONCE(cp_enable) && READ_ONCE(cp_pd_recovery) && !usb_data;
 
 	mutex_lock(&cp_pdr_lock);
-	if (detaches != cp_pdr.detaches) {
+	/* Reset per-connection budget on S14 detach OR on physical unplug after a failed
+	 * re-attach where pdm_active was already 0 (so S14 could not fire). */
+	if (detaches != cp_pdr.detaches ||
+	    (attach != CPFIX_TYPEC_ATTACHED_SNK && !cp_pdr.s.pending)) {
 		cp_pdr.detaches = detaches;
 		cp_pdr.apdo_seen = 0;
 		cpfix_pdr_new_connection(&cp_pdr.s);

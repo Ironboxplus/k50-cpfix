@@ -64,7 +64,7 @@ static inline bool cpfix_ramp_unsafe(unsigned long base)
 static int cpfix_pre_p19_vbat_ramp(struct kprobe *p, struct pt_regs *r)
 {
 	unsigned long base = r->regs[19];
-	int diff, ndiff, unsafe, stalled, sresets, ibus, sag;
+	int diff, ndiff, unsafe, stalled, sresets, ibus, req, vbus, sag;
 
 	if (!cpfix_on(p) || !READ_ONCE(cp_fast_ramp))
 		return 0;
@@ -72,7 +72,9 @@ static int cpfix_pre_p19_vbat_ramp(struct kprobe *p, struct pt_regs *r)
 	stalled = READ_ONCE(cp_source_limit) && atomic_read(&cpfix_sl_stalled);
 	sresets = atomic_read(&cpfix_session_sresets) > 0;
 	ibus = cp_start_int(base, 0x250);
-	sag = cp_start_int(base, 0x28c) - cp_start_int(base, 0x23c);
+	req = cp_start_int(base, 0x28c);
+	vbus = cp_start_int(base, 0x23c);
+	sag = (req > 0 && vbus > 0) ? (req - vbus) : CPFIX_RAMP_MAX_SAG_MV;
 	diff = (s32)(u32)r->regs[9];
 	ndiff = cpfix_vbat_ramp_diff(1, 1, unsafe, stalled, sresets, ibus, sag,
 				     diff, READ_ONCE(cp_cv_hold_mv));
@@ -87,7 +89,7 @@ static int cpfix_pre_p19_vbat_ramp(struct kprobe *p, struct pt_regs *r)
 static int cpfix_pre_p20_ibat_ramp(struct kprobe *p, struct pt_regs *r)
 {
 	unsigned long base = r->regs[19];
-	int diff, ndiff, unsafe, stalled, sresets, ibus, sag;
+	int diff, ndiff, unsafe, stalled, sresets, ibus, req, vbus, sag;
 
 	if (!cpfix_on(p) || !READ_ONCE(cp_fast_ramp))
 		return 0;
@@ -95,7 +97,9 @@ static int cpfix_pre_p20_ibat_ramp(struct kprobe *p, struct pt_regs *r)
 	stalled = READ_ONCE(cp_source_limit) && atomic_read(&cpfix_sl_stalled);
 	sresets = atomic_read(&cpfix_session_sresets) > 0;
 	ibus = cp_start_int(base, 0x250);
-	sag = cp_start_int(base, 0x28c) - cp_start_int(base, 0x23c);
+	req = cp_start_int(base, 0x28c);
+	vbus = cp_start_int(base, 0x23c);
+	sag = (req > 0 && vbus > 0) ? (req - vbus) : CPFIX_RAMP_MAX_SAG_MV;
 	diff = (s32)(u32)r->regs[8];
 	ndiff = cpfix_ibat_ramp_diff(1, 1, unsafe, stalled, sresets, ibus, sag, diff);
 	if (ndiff != diff) {

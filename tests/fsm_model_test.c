@@ -32,9 +32,11 @@
 
 enum env_kind {
 	ENV_HEALTHY = 0,
+	ENV_SNK_READY_DPM_BOOT,		/* pe_state=34/123, pd_conn=1, pe_ready=0 -> pe_ready=1 */
 	ENV_DEAD_PD_STALE,		/* 12-24 P0: SNK_DISC + stale pd_type=4 forever */
 	ENV_TRANSIENT_THEN_DEAD,	/* handshake stalls then dies into SNK_DISC */
 	ENV_TRANSIENT_RECOVER,		/* brief handshake, recovers to LIVE -> must reach TUNE */
+	ENV_MID_TUNE_PD_DROP,		/* enters TUNE healthy, then drops LIVE -> SNK_DISC mid-TUNE */
 	ENV_LIVE_CP_SC_FAULT,		/* LIVE PD, SC8551 hardware fault 0xcb */
 	ENV_LIVE_ENABLE_CP_FAIL,	/* LIVE PD, pumps never switch in ENABLE_CP */
 	ENV_LIVE_IMPOSSIBLE_APDO,	/* LIVE PD, APDO ceiling unreachable */
@@ -45,9 +47,11 @@ enum env_kind {
 
 static const char *const env_names[ENV_COUNT] = {
 	"healthy",
+	"snk_ready_dpm_boot",
 	"dead_pd_stale",
 	"transient_then_dead",
 	"transient_recover",
+	"mid_tune_pd_drop",
 	"live_cp_sc_fault",
 	"live_enable_cp_fail",
 	"live_impossible_apdo",
@@ -69,7 +73,8 @@ struct fsm_state {
 	uint8_t sm_status;	/* 0=CONT, 1=HOLD, 2=EXIT */
 	uint8_t powerpath;	/* 0=OFF (draining), 1=ON (5V buck safe) */
 	uint8_t cp_en;		/* 0=off, 1=dual_switching */
-	uint8_t pd_phase;	/* 0=LIVE, 1=TRANS_0, 2=TRANS_1, 3=DEAD */
+	uint8_t pd_phase;	/* 0=LIVE, 1=TRANS_0(WAIT_CAP/DPM), 2=TRANS_1, 3=DEAD */
+	uint8_t healthy_ticks;	/* 0..2 (2 -> >=10s healthy_ms resets budget, Rule 4) */
 	uint8_t init_cnt;	/* 0, 1, 2, 3(=39 exhausted) */
 	uint8_t enable_cnt;	/* 0, 1, 2(=4 exhausted) */
 	uint8_t req_failed;	/* 0..1 */
@@ -91,6 +96,7 @@ static uint64_t pack_state(const struct fsm_state *s)
 	k = (k << 1) | (s->powerpath & 1U);
 	k = (k << 1) | (s->cp_en & 1U);
 	k = (k << 2) | (s->pd_phase & 3U);
+	k = (k << 2) | (s->healthy_ticks & 3U);
 	k = (k << 2) | (s->init_cnt & 3U);
 	k = (k << 2) | (s->enable_cnt & 3U);
 	k = (k << 1) | (s->req_failed & 1U);
@@ -180,16 +186,22 @@ static void graph_add_edge(int u, int v, int cut_pp, int dead_cut)
 	g_head[u] = g_m++;
 }
 
-static enum cpfix_pd_link map_pd_link(const struct cfg *c, const struct fsm_state *s)
+static enum cpfix_pd_link map_pd_link(enum env_kind env, const struct cfg *c, const struct fsm_state *s)
 {
 	if (!c->have_tcpc)
 		return CP_PD_UNKNOWN;
 	if (s->pd_phase == 0)
 		return cpfix_pd_link_classify(1, 1, 1, 1, CPFIX_PE_SNK_READY, 0, 0);
-	if (s->pd_phase == 1)
+	if (s->pd_phase == 1) {
+		if (env == ENV_SNK_READY_DPM_BOOT)
+			return cpfix_pd_link_classify(1, 1, 0, 1, CPFIX_PE_SNK_READY, 0, 0);
 		return cpfix_pd_link_classify(1, 1, 0, 0, CPFIX_PE_SNK_WAIT_CAP, 500, 0);
-	if (s->pd_phase == 2)
+	}
+	if (s->pd_phase == 2) {
+		if (env == ENV_SNK_READY_DPM_BOOT)
+			return cpfix_pd_link_classify(1, 1, 0, 1, 123, 500, 0); /* D_UVDM_SEND */
 		return cpfix_pd_link_classify(1, 1, 0, 0, CPFIX_PE_SNK_WAIT_CAP, 2500, 0);
+	}
 	return cpfix_pd_link_classify(1, 1, 0, 0, CPFIX_PE_SNK_DISC, 2000, s->fatal_tcpm);
 }
 
@@ -256,33 +268,55 @@ static void expand_state(enum env_kind env, const struct cfg *c, int u)
 		wake.sm_status = 1;
 		graph_add_edge(u, graph_intern(&wake), 0, 0);
 
-		/* pd_recovery Type-C ErrorRecovery (real detach + re-attach) */
-		if (c->pdr_on && !c->usb_data && c->have_tcpc && s.pd_phase == 3 &&
-		    !s.pdr_locked && s.pdr_attempts < CPFIX_PDR_CAP) {
-			struct fsm_state ra = s;
-			ra.pdm_state = 0;
-			ra.sm_status = 0;
-			ra.powerpath = 1;
-			ra.cp_en = 0;
-			ra.init_cnt = 0;
-			ra.enable_cnt = 0;
-			ra.req_failed = 0;
-			ra.req_streak = 0;
-			ra.fatal_tcpm = 0;
-			ra.failures = 0;
-			ra.hard_faults = 0;
-			ra.trans_waits = 0;
-			ra.terminated = 0;
-			ra.pdr_attempts++;
-			if (env == ENV_RELAPSING_CHARGER) {
-				/* Restores briefly then crashes within <180s -> relapse lockout */
-				ra.pd_phase = 3;
-				ra.pdr_locked = 1;
-			} else {
-				/* Still dead after re-attach */
-				ra.pd_phase = 3;
+		/* Non-deterministic vendor INIT_VBUS-timeout EXIT(sm_status=0) wake */
+		struct fsm_state wake0 = s;
+		wake0.pdm_state = 4;
+		wake0.sm_status = 0;
+		graph_add_edge(u, graph_intern(&wake0), 0, 0);
+
+		/* pd_recovery Type-C ErrorRecovery: drive real cpfix_pdr_step() directly */
+		if (c->have_tcpc && s.pd_phase == 3) {
+			struct cpfix_pdr pdr;
+			memset(&pdr, 0, sizeof(pdr));
+			pdr.attempts = s.pdr_attempts;
+			pdr.locked = s.pdr_locked;
+			pdr.lost = 1;
+			pdr.lost_since = 0;
+			int eff_on = c->pdr_on && !c->usb_data;
+			/* pumps_off: true in STOPPED (terminated settled >=2s or !cp_en) */
+			int pumps_off = (!s.cp_en || s.terminated);
+			enum cpfix_pdr_action act = cpfix_pdr_step(&pdr, eff_on, 1, CP_PDR_LOST,
+								   pumps_off, CPFIX_PDR_LOST_MS + 1000);
+			if (act == CP_PDR_REATTACH) {
+				struct fsm_state ra = s;
+				ra.pdm_state = 0;
+				ra.sm_status = 0;
+				ra.powerpath = 1;
+				ra.cp_en = 0;
+				ra.init_cnt = 0;
+				ra.enable_cnt = 0;
+				ra.req_failed = 0;
+				ra.req_streak = 0;
+				ra.fatal_tcpm = 0;
+				/* Models cpfix_pdr_work_fn clearing startup_guard even if 25ms
+				 * re-attach coalesced pdm_psy_change and bypassed S14. */
+				ra.failures = 0;
+				ra.hard_faults = 0;
+				ra.trans_waits = 0;
+				ra.terminated = 0;
+				ra.healthy_ticks = 0;
+				ra.pdr_attempts = (uint8_t)pdr.attempts;
+				if (env == ENV_RELAPSING_CHARGER) {
+					/* Restores then crashes within 60 s (< 180 s) -> real cpfix_pdr_step locks */
+					cpfix_pdr_step(&pdr, eff_on, 1, CP_PDR_READY, 0, CPFIX_PDR_LOST_MS + 5000);
+					cpfix_pdr_step(&pdr, eff_on, 1, CP_PDR_LOST, 1, CPFIX_PDR_LOST_MS + 65000);
+					ra.pdr_locked = (uint8_t)pdr.locked;
+					ra.pd_phase = 3;
+				} else {
+					ra.pd_phase = 3;
+				}
+				graph_add_edge(u, graph_intern(&ra), 0, 0);
 			}
-			graph_add_edge(u, graph_intern(&ra), 0, 0);
 		}
 		return;
 	}
@@ -295,13 +329,13 @@ static void expand_state(enum env_kind env, const struct cfg *c, int u)
 
 	/* S6: run exact kernel startup_guard decision */
 	struct cpfix_start_sample smp = make_sample(env, &s);
-	enum cpfix_pd_link link = map_pd_link(c, &s);
+	enum cpfix_pd_link link = map_pd_link(env, c, &s);
 	struct cpfix_start_session sess = {
 		.failures = s.failures,
 		.hard_faults = s.hard_faults,
 		.transient_waits = s.trans_waits,
 		.terminated = s.terminated,
-		.healthy_ms = 0,
+		.healthy_ms = s.healthy_ticks * 5000,
 	};
 	struct cpfix_start_verdict v;
 
@@ -313,7 +347,7 @@ static void expand_state(enum env_kind env, const struct cfg *c, int u)
 		if (v.ovr == CP_OVR_HOLD_EXIT && sess.failures < 3)
 			sess.failures++;
 	} else {
-		v = cpfix_start_step(&sess, &smp, c->guard, (int)link, s.sm_status, 1000);
+		v = cpfix_start_step(&sess, &smp, c->guard, (int)link, s.sm_status, 5000);
 	}
 
 	struct fsm_state next = s;
@@ -321,12 +355,18 @@ static void expand_state(enum env_kind env, const struct cfg *c, int u)
 	next.hard_faults = (uint8_t)(sess.hard_faults > 2 ? 2 : sess.hard_faults);
 	next.trans_waits = (uint8_t)(sess.transient_waits > 2 ? 2 : sess.transient_waits);
 	next.terminated = (uint8_t)(sess.terminated ? 1 : 0);
+	next.healthy_ticks = (uint8_t)(sess.healthy_ms >= CP_START_HEALTHY_RESET_MS ? 2 :
+				       sess.healthy_ms >= 5000 ? 1 : 0);
 
-	/* Advance environment PD phase on transient scenarios */
+	/* Advance environment PD phase on transient/boot scenarios */
 	if (env == ENV_TRANSIENT_THEN_DEAD && (next.pd_phase == 1 || next.pd_phase == 2))
 		next.pd_phase++;
 	else if (env == ENV_TRANSIENT_RECOVER && next.pd_phase == 1)
 		next.pd_phase = 0; /* recovers to LIVE */
+	else if (env == ENV_SNK_READY_DPM_BOOT && next.pd_phase == 1)
+		next.pd_phase = 2; /* SNK_READY(pe_ready=0) -> D_UVDM_SEND(pe_ready=0) */
+	else if (env == ENV_SNK_READY_DPM_BOOT && next.pd_phase == 2)
+		next.pd_phase = 0; /* dpm_reaction_update_pe_ready sets pe_ready=1 -> LIVE */
 
 	int dispatch_state = s.pdm_state;
 	if (v.ovr == CP_OVR_HOLD_EXIT) {
@@ -375,10 +415,10 @@ static void expand_state(enum env_kind env, const struct cfg *c, int u)
 			next.req_streak = (uint8_t)(streak > 2 ? 2 : streak);
 			if (next.init_cnt < 3)
 				next.init_cnt++;
-			/* Without startup_guard, vendor loops INIT_VBUS until init_cnt>=40 -> EXIT */
+			/* Without startup_guard, real vendor INIT_VBUS timeout leaves sm_status=0! */
 			if (!c->guard && next.init_cnt == 3) {
 				next.pdm_state = 4;
-				next.sm_status = 2;
+				next.sm_status = 0;
 			}
 			graph_add_edge(u, graph_intern(&next), 0, 0);
 		} else if (env == ENV_LIVE_IMPOSSIBLE_APDO) {
@@ -386,7 +426,7 @@ static void expand_state(enum env_kind env, const struct cfg *c, int u)
 				next.init_cnt++;
 			if (!c->guard && next.init_cnt == 3) {
 				next.pdm_state = 4;
-				next.sm_status = 2;
+				next.sm_status = 0;
 			}
 			graph_add_edge(u, graph_intern(&next), 0, 0);
 		} else if (s.init_cnt == 0) {
@@ -414,8 +454,16 @@ static void expand_state(enum env_kind env, const struct cfg *c, int u)
 			graph_add_edge(u, graph_intern(&next), 0, 0);
 		}
 	} else if (dispatch_state == 3) {
-		/* TUNE: steady charging */
-		graph_add_edge(u, graph_intern(&next), 0, 0);
+		/* TUNE: steady charging, or mid-TUNE PD drop to SNK_DISC */
+		if (env == ENV_MID_TUNE_PD_DROP && next.pd_phase == 0) {
+			struct fsm_state drop = next;
+			drop.pd_phase = 3; /* hard reset -> SNK_DISC mid-TUNE */
+			drop.fatal_tcpm = 1;
+			drop.req_failed = 1;
+			graph_add_edge(u, graph_intern(&drop), 0, 0);
+		} else {
+			graph_add_edge(u, graph_intern(&next), 0, 0);
+		}
 	} else if (dispatch_state == 4) {
 		/* EXIT: disables pumps, restores MT6375 powerpath=ON */
 		next.cp_en = 0;
@@ -424,9 +472,12 @@ static void expand_state(enum env_kind env, const struct cfg *c, int u)
 		next.enable_cnt = 0;
 		if (next.sm_status == 2) {
 			next.pdm_state = 5; /* STOPPED: returns at 0x2130 without requeue */
-		} else {
+		} else if (next.sm_status == 1) {
 			next.pdm_state = 0; /* HOLD: restarts ENTRY */
 			next.sm_status = 0;
+		} else {
+			/* Real vendor sm_status==0 bug: requeues EXIT(4) with powerpath=1 */
+			next.pdm_state = 4;
 		}
 		graph_add_edge(u, graph_intern(&next), 0, 0);
 	}
@@ -539,7 +590,8 @@ static struct check_result verify_scenario(enum env_kind env, const struct cfg *
 	init.powerpath = 1; /* buck ON before ENTRY */
 	if (env == ENV_DEAD_PD_STALE || env == ENV_RELAPSING_CHARGER)
 		init.pd_phase = 3;
-	else if (env == ENV_TRANSIENT_THEN_DEAD || env == ENV_TRANSIENT_RECOVER)
+	else if (env == ENV_TRANSIENT_THEN_DEAD || env == ENV_TRANSIENT_RECOVER ||
+		 env == ENV_SNK_READY_DPM_BOOT)
 		init.pd_phase = 1;
 	else
 		init.pd_phase = 0;
@@ -610,9 +662,10 @@ static void test_exhaustive_product_fsm(void)
 {
 	int total_runs = 0, total_states = 0;
 
-	/* Exhaustively sweep all 16 config combinations x all 9 environments */
+	/* Exhaustively sweep all 16 config combinations x all 11 environments */
 	for (int env = 0; env < ENV_COUNT; env++) {
-		int is_fault = (env != ENV_HEALTHY && env != ENV_TRANSIENT_RECOVER);
+		int is_fault = (env != ENV_HEALTHY && env != ENV_TRANSIENT_RECOVER &&
+				env != ENV_SNK_READY_DPM_BOOT);
 		for (int guard = 0; guard <= 1; guard++)
 		for (int pdr_on = 0; pdr_on <= 1; pdr_on++)
 		for (int have_tcpc = 0; have_tcpc <= 1; have_tcpc++)
@@ -646,8 +699,9 @@ static void test_exhaustive_product_fsm(void)
 			if (env == ENV_RELAPSING_CHARGER && pdr_on && !usb_data && have_tcpc && guard)
 				LE(r.max_pdr_attempts, 1, "relapsing charger locked out after 1 attempt");
 
-			/* T5: Liveness — healthy and transient-recovering reach TUNE */
-			if (env == ENV_HEALTHY || env == ENV_TRANSIENT_RECOVER)
+			/* T5: Liveness — healthy, DPM boot, transient-recover, and mid-tune drop reach TUNE */
+			if (env == ENV_HEALTHY || env == ENV_TRANSIENT_RECOVER ||
+			    env == ENV_SNK_READY_DPM_BOOT || env == ENV_MID_TUNE_PD_DROP)
 				EQ(r.reached_tune, 1, "%s (g=%d tcpc=%d): reaches TUNE", env_names[env], guard, have_tcpc);
 		}
 	}
