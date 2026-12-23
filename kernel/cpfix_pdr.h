@@ -19,11 +19,34 @@ static DEFINE_MUTEX(cp_pdr_lock);	/* poll, work and sysfs: process context */
 static struct {
 	struct cpfix_pdr s;
 	unsigned long detaches;		/* last seen cp_start.detaches */
-	int apdo_seen, pumps_off, attach, pe_ready, pd_connected, pe_state;
+	int apdo_seen, pumps_off, attach, pe_ready, pd_connected, pe_state, usb_data;
 	bool sampled, lookup_logged, ret_valid;
 	unsigned long stamp;
 	int last_ret;
 } cp_pdr;
+
+/* Process context: never trigger Type-C ErrorRecovery on an active PC/ADB data host. */
+static int cpfix_pdr_usb_data_host(void)
+{
+	union power_supply_propval v;
+	struct power_supply *psy;
+	int data = 0;
+
+	psy = power_supply_get_by_name("usb");
+	if (!psy)
+		return 0;
+	if (!power_supply_get_property(psy, POWER_SUPPLY_PROP_USB_TYPE, &v)) {
+		if (v.intval == POWER_SUPPLY_USB_TYPE_SDP ||
+		    v.intval == POWER_SUPPLY_USB_TYPE_CDP)
+			data = 1;
+	} else if (!power_supply_get_property(psy, POWER_SUPPLY_PROP_TYPE, &v)) {
+		if (v.intval == POWER_SUPPLY_TYPE_USB ||
+		    v.intval == POWER_SUPPLY_TYPE_USB_CDP)
+			data = 1;
+	}
+	power_supply_put(psy);
+	return data;
+}
 
 static void cpfix_pdr_work_fn(struct work_struct *work)
 {
@@ -42,31 +65,37 @@ static void cpfix_pdr_work_fn(struct work_struct *work)
  */
 static void cpfix_pdr_poll(void)
 {
-	unsigned long irq, detaches, restored, not_restored;
-	bool published;
-	int pd_type, enabled, attach, pe_ready = 0, on, watch;
+	unsigned long irq, detaches, restored, not_restored, pub_age_ms = 0;
+	bool published, terminated;
+	int pd_type, enabled, attach, pe_ready = 0, on, watch, usb_data;
 	unsigned int now = jiffies_to_msecs(jiffies);
 	enum cpfix_pdr_action act;
 
-	if (!cpfix_tcpc) {
-		WRITE_ONCE(cpfix_tcpc, tcpc_dev_get_by_name(CPFIX_TCPC_NAME));
-		if (!cpfix_tcpc) {
+	if (!READ_ONCE(cpfix_tcpc)) {
+		struct tcpc_device *t = tcpc_dev_get_by_name(CPFIX_TCPC_NAME);
+
+		if (!t) {
 			if (!cp_pdr.lookup_logged)
 				pr_warn("pd_recovery: %s not found, retrying\n", CPFIX_TCPC_NAME);
 			cp_pdr.lookup_logged = true;
 			return;
 		}
+		WRITE_ONCE(cpfix_tcpc, t);
 		pr_info("pd_recovery: %s found\n", CPFIX_TCPC_NAME);
 	}
 	/* the latest S6 sample of the PDM and the S14 detach count */
 	raw_spin_lock_irqsave(&cp_start_lock, irq);
 	detaches = cp_start.detaches;
 	published = cp_start.published_available;
+	terminated = cp_start.published_terminated;
 	pd_type = cp_start.published.pd_type;
 	enabled = cp_start.published.enabled;
+	if (published)
+		pub_age_ms = jiffies_to_msecs(jiffies - cp_start.published_stamp);
 	raw_spin_unlock_irqrestore(&cp_start_lock, irq);
 	attach = tcpm_inquire_typec_attach_state(cpfix_tcpc);
-	on = READ_ONCE(cp_enable) && READ_ONCE(cp_pd_recovery);
+	usb_data = attach == CPFIX_TYPEC_ATTACHED_SNK ? cpfix_pdr_usb_data_host() : 0;
+	on = READ_ONCE(cp_enable) && READ_ONCE(cp_pd_recovery) && !usb_data;
 
 	mutex_lock(&cp_pdr_lock);
 	if (detaches != cp_pdr.detaches) {
@@ -76,8 +105,11 @@ static void cpfix_pdr_poll(void)
 	}
 	if (published && pd_type == 4)	/* the PDM's PE_READY_SNK_APDO, as for the guard */
 		cp_pdr.apdo_seen = 1;
-	cp_pdr.pumps_off = published && !enabled;
+	/* After terminal PDM_SM_EXIT from TUNE, S6 published enabled=3 before EXIT disabled
+	 * both pumps (~100 ms); once settled >=2 s after termination, pumps are off. */
+	cp_pdr.pumps_off = published && (!enabled || (terminated && pub_age_ms >= 2000));
 	cp_pdr.attach = attach;
+	cp_pdr.usb_data = usb_data;
 	watch = cpfix_pdr_watch(attach, cp_pdr.apdo_seen);
 	if (watch) {
 		pe_ready = tcpm_inquire_pd_pe_ready(cpfix_tcpc);
@@ -115,13 +147,15 @@ static ssize_t pd_recovery_show(struct kobject *kobj, struct kobj_attribute *att
 	mutex_lock(&cp_pdr_lock);
 	n = scnprintf(buf, PAGE_SIZE,
 		"on=%d tcpc=%d attach=%d pe_ready=%d pd_connected=%d pe_state=%d apdo_seen=%d "
-		"pumps_off=%d lost_ms=%ld attempts=%d reattaches=%lu restored=%lu not_restored=%lu "
+		"pumps_off=%d lost_ms=%ld attempts=%d locked=%d usb_data=%d "
+		"reattaches=%lu restored=%lu not_restored=%lu "
 		"pending=%d ret_valid=%d last_ret=%d last_age_ms=%ld last_restore_ms=%u sample_age_ms=%ld "
 		"polling=%d psy_notifier=%d online=%d online_known=%d\n",
-		READ_ONCE(cp_enable) && READ_ONCE(cp_pd_recovery), cpfix_tcpc != NULL,
+		READ_ONCE(cp_enable) && READ_ONCE(cp_pd_recovery), READ_ONCE(cpfix_tcpc) != NULL,
 		cp_pdr.attach, cp_pdr.pe_ready, cp_pdr.pd_connected, cp_pdr.pe_state,
 		cp_pdr.apdo_seen, cp_pdr.pumps_off,
 		cp_pdr.s.lost ? (long)(now - cp_pdr.s.lost_since) : -1L, cp_pdr.s.attempts,
+		cp_pdr.s.locked, cp_pdr.usb_data,
 		cp_pdr.s.reattaches, cp_pdr.s.restored, cp_pdr.s.not_restored, cp_pdr.s.pending,
 		cp_pdr.ret_valid, cp_pdr.last_ret,
 		cp_pdr.s.have_last ? (long)(now - cp_pdr.s.last_ms) : -1L, cp_pdr.s.last_restore_ms,

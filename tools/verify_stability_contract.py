@@ -83,7 +83,6 @@ def main() -> None:
     ap.add_argument("--p13-bias", type=int, default=0)
     ap.add_argument("--p14-bias", type=int, default=0)
     ap.add_argument("--p15-bias", type=int, default=0)
-    ap.add_argument("--p16-bias", type=int, default=0)
     ap.add_argument("--p17-bias", type=int, default=0)
     ap.add_argument("--p18-bias", type=int, default=0)
     ap.add_argument("--p19-bias", type=int, default=0)
@@ -119,24 +118,11 @@ def main() -> None:
     require(pdm, cc, p15_off + 0x4, 0x540001cd, "P15 b.le")
     require(pdm, cc, p15_off - 0x378, 0x52800034, "P15 redirect mov w20, #1")
 
-    # P16: TX_DISCARD rescue during Soft_Reset -> SNK_WAIT_CAP (+0x98c = p16_off + 0x670)
+    # Verify tcpc_class pe_state_name enum indices used by PD link classifier & P11c
     tcpc = Module(args.fixtures / "tcpc_class.ko")
-    pe = tcpc.functions("pd_process_event_com")[0]
-    p16_off = pts["P16"]["offset"] + args.p16_bias
-    require(tcpc, pe, p16_off - 0x2c, 0x7100211f, "P16 cmp w8, #8")
-    require(tcpc, pe, p16_off - 0x1c, 0x3940fa69, "P16 ldrb w9, [x19, #0x3e]")
-    require(tcpc, pe, p16_off, 0x3941ba68, "P16 ldrb w8, [x19, #0x6e]")
-    require(tcpc, pe, p16_off + 0x8, 0x372814e8, "P16 tbnz w8, #5 (HRESET)")
-    require(tcpc, pe, p16_off + 0x670, 0x3900f668, "P16 tail strb w8, [x19, #0x3d]")
-    require(tcpc, pe, p16_off + 0x674, 0x52800020, "P16 tail mov w0, #1")
-
-    hw_names = read_str_array(tcpc, "pd_hw_msg_name")
-    for idx, want in ((7, "tx_err"), (8, "discard")):
-        if hw_names.get(idx) != want:
-            raise SystemExit(f"FAIL pd_hw_msg_name[{idx}]={hw_names.get(idx)!r}, want {want!r}")
-
     pe_names = read_str_array(tcpc, "pe_state_name")
     want_pe = {
+        28: "SNK_START",
         29: "SNK_DISC",
         30: "SNK_WAIT_CAP",
         31: "SNK_EVA_CAP",
@@ -144,11 +130,15 @@ def main() -> None:
         33: "SNK_TRANS_SINK",
         34: "SNK_READY",
         35: "SNK_HRESET",
+        36: "SNK_TRANS_DFT",
         39: "SNK_SEND_SRESET",
         40: "SNK_SRESET",
+        140: "ERR_RECOVERY",
         145: "SEND_SRESET_TX",
         146: "RECV_SRESET_TX",
         147: "SEND_SRESET_STANDBY",
+        148: "IDLE1",
+        149: "IDLE2",
     }
     for idx, want in want_pe.items():
         if pe_names.get(idx) != want:
@@ -209,7 +199,7 @@ def main() -> None:
     require(pdm, sm, p20_off + 0x190, 0x14000015, "P20 b +0xf70 (store ibatt_step)")
     require(pdm, sm, p20_off + 0x1e8, 0xb9028268, "P20 str w8, [x19, #0x280] (ibatt_step)")
 
-    print("stability contract verified (P13, P14, P15, P16, P17, P18, P19, P20)")
+    print("stability contract verified (P13, P14, P15, P17, P18, P19, P20)")
 
 
 if __name__ == "__main__":

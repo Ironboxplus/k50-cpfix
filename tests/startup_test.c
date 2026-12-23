@@ -262,15 +262,17 @@ int main(void)
 	EQ(cpfix_start_pd_failed(4, 0), 1, "untolerated soft-reset (4) fails");
 	{
 		int streak = 0;
-		EQ(cpfix_start_pd_fail_next(1, 4, 0, &streak), 0, "INIT_VBUS 1st error retries");
-		EQ(cpfix_start_pd_fail_next(1, 4, 0, &streak), 0, "INIT_VBUS 2nd error retries");
-		EQ(cpfix_start_pd_fail_next(1, 3, 0, &streak), 0, "REJECT resets INIT_VBUS error streak");
+		EQ(cpfix_start_pd_fail_next(1, 4, 17, 0, &streak), 0, "INIT_VBUS 1st transient PEBusy retries");
+		EQ(cpfix_start_pd_fail_next(1, 3, 0, 0, &streak), 0, "REJECT resets INIT_VBUS error streak");
 		EQ(streak, 0, "streak cleared on REJECT");
-		EQ(cpfix_start_pd_fail_next(1, 4, 0, &streak), 0, "INIT_VBUS 1st again");
-		EQ(cpfix_start_pd_fail_next(1, 4, 0, &streak), 0, "INIT_VBUS 2nd again");
-		EQ(cpfix_start_pd_fail_next(1, 4, 0, &streak), 1, "INIT_VBUS 3rd consecutive error recovers");
-		EQ(cpfix_start_pd_fail_next(3, 4, 0, &streak), 1, "TUNE fatal error still recovers");
-		EQ(cpfix_start_pd_fail_next(3, 3, 0, &streak), 0, "TUNE REJECT does not recover");
+		EQ(cpfix_start_pd_fail_next(1, 4, 17, 0, &streak), 0, "INIT_VBUS 1st PEBusy again");
+		EQ(cpfix_start_pd_fail_next(1, 4, 17, 0, &streak), 1, "INIT_VBUS 2nd consecutive transient recovers");
+		streak = 0;
+		EQ(cpfix_start_pd_fail_next(1, 4, -16, 0, &streak), 1, "INIT_VBUS fatal -16 fails immediately on 1st attempt");
+		streak = 0;
+		EQ(cpfix_start_pd_fail_next(1, 4, 25, 0, &streak), 1, "INIT_VBUS fatal 25 BKTOUT fails immediately on 1st attempt");
+		EQ(cpfix_start_pd_fail_next(3, 4, 17, 0, &streak), 1, "TUNE fatal error still recovers");
+		EQ(cpfix_start_pd_fail_next(3, 3, 0, 0, &streak), 0, "TUNE REJECT does not recover");
 	}
 	/* INIT_VBUS startup current cap (S7 + P18) */
 	EQ(cpfix_sl_start_ma(1, 4500), CPFIX_SL_START_MA, "INIT_VBUS caps 4500 mA to 2000 mA");

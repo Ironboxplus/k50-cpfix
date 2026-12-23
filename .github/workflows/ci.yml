@@ -187,6 +187,12 @@ jobs:
           mkdir -p out
           gcc -std=c11 -Wall -Wextra -Werror -I kernel -I tests -o out/startup_test tests/startup_test.c
           ./out/startup_test
+      - name: Exhaustive Product-FSM model check (BFS + Tarjan SCC + 12-24 P0 replay)
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p out
+          gcc -std=c11 -Wall -Wextra -Werror -O2 -I kernel -I tests -o out/fsm_model_test tests/fsm_model_test.c
+          ./out/fsm_model_test
       - name: Source-limit adaptation replayed on the klog_1130 / 135 W / 11-29 traces
         if: ${{ !cancelled() }}
         run: |
@@ -239,7 +245,7 @@ jobs:
       - name: "expect-fail: P13..P20 shifted by -4"
         if: ${{ !cancelled() }}
         run: |
-          for flag in --p13-bias --p14-bias --p15-bias --p16-bias --p17-bias --p18-bias --p19-bias --p20-bias; do
+          for flag in --p13-bias --p14-bias --p15-bias --p17-bias --p18-bias --p19-bias --p20-bias; do
             if python tools/verify_stability_contract.py "$flag" -4; then
               echo "$flag -4 accepted"; exit 1
             fi

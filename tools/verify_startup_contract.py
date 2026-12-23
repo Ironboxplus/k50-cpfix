@@ -54,6 +54,9 @@ def main():
     words(pdm, main_sm, 0x7c, [0x9107bb56, 0xaa1603e1])
     words(pdm, main_sm, 0x8c, [0x9107c355, 0xaa1503e1])
     words(pdm, main_sm, 0x6f4, [0xb9421a69, 0x7100113f, 0x540003e8])
+    # Default switch branch (W9=5 used by CP_OVR_ENTRY_WAIT) jumps cleanly to 0x20cc -> S13.
+    words(pdm, main_sm, 0x778, [0x9000001a])
+    words(pdm, main_sm, 0x790, [0x14000240])
     # Both numeric comparisons and their targets, including the high-gap load.
     words(pdm, main_sm, 0xe18, [0xb942626b, 0xb9429e6c, 0xb9423e6a,
           0x1b097d6b, 0x0b0c016c, 0x6b0c015f, 0x540007cd,

@@ -231,6 +231,17 @@ static void test_release(void)
 	EQ(s.mode, CP_SL_FREE, "IBUS 101 mA below the plateau: released");
 	EQ(omv, last + 60, "the vendor request goes out");
 	EQ(s.drops, 1, "drop counted");
+	/* a +100 mV vendor jump when probing out of HOLD is bounded to CPFIX_SL_PROBE_STEP_MV */
+	s = (struct cpfix_sl){ 0 };
+	last = 9000; vbus = 8750; ibus = 2330;
+	for (i = 0; i < 4; i++) {
+		cpfix_sl_step(&s, 1, last + 60, 4500, last, vbus, ibus, 1000 + i * 7000, &omv, &oma);
+		last = omv;
+	}
+	EQ(s.mode, CP_SL_HOLD, "probe cap setup: held");
+	cpfix_sl_step(&s, 1, last + 100, 4500, last, vbus, ibus, 22000 + CPFIX_SL_PROBE_MS, &omv, &oma);
+	EQ(s.mode, CP_SL_PROBE, "probe cap: entered PROBE");
+	EQ(omv, last + CPFIX_SL_PROBE_STEP_MV, "probe cap: +100 mV jump clamped to +60 mV");
 	/* the vendor stepping down is always passed through */
 	s = (struct cpfix_sl){ 0 };
 	last = 9000;

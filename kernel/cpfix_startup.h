@@ -23,8 +23,15 @@ struct cpfix_start_sample {
 #define CP_SC_ERRORLO 0x20U
 #define CP_SC_FAULT 0xcbU
 #define CP_START_BACKOFF_STAGES 3
-#define CP_START_INIT_FAIL_MAX 3
+#define CP_START_MAX_FAILURES 3		/* 3 HOLD retries (2/5/15 s); 4th -> terminal EXIT (2) */
+#define CP_START_MAX_HARD_FAULTS 2	/* CP_SC_FAULT / impossible APDO / ENABLE_CP exhaustion */
+#define CP_START_MAX_TRANSIENT_WAITS 2	/* ENTRY waits during transient PD handshake before EXIT */
+#define CP_START_TRANSIENT_DELAY_MS 2000
+#define CP_START_HEALTHY_RESET_MS 10000	/* sustained healthy TUNE before resetting retry budget */
+#define CP_START_INIT_FAIL_MAX 2
 #define CP_START_SINGLE_MASTER_MAX_MA 2500
+#define CP_START_SINGLE_MASTER_REQ_MA 2250	/* P12 adapter current cap (250 mA below S6 cutoff) */
+#define CP_START_SINGLE_MASTER_HOLD_MA 2200	/* P12 voltage-hold threshold on single master */
 #define CP_START_SINGLE_MASTER_MAX_VBAT 4380
 
 static inline int cpfix_start_single_master_ok(const struct cpfix_start_sample *s)
@@ -121,14 +128,19 @@ static inline int cpfix_start_pd_failed(int ret, int sreset_tolerated)
 	return ret != 0 && ret != 3 && !sreset_tolerated;
 }
 
-/* Consecutive PD request failure tracking: INIT_VBUS tolerates transient single-shot
- * errors (requiring CP_START_INIT_FAIL_MAX consecutive failures before RECOVER) so a
- * slow power bank or 20 W charger does not get kicked into a 340 ms EXIT loop. */
-static inline int cpfix_start_pd_fail_next(int state, int ret, int sreset_tolerated, int *streak)
+/* Consecutive PD request failure tracking: fatal raw TCPM codes (-16, 13, 14, 25)
+ * fail INIT_VBUS immediately on attempt 1 so buck powerpath is not starved across retries;
+ * transient codes (17 PEBusy, 18 DISCARD, 22 TIMEOUT) tolerate 1 retry (MAX=2). */
+static inline int cpfix_start_pd_fail_next(int state, int ret, int raw_code,
+					   int sreset_tolerated, int *streak)
 {
 	if (!cpfix_start_pd_failed(ret, sreset_tolerated)) {
 		*streak = 0;
 		return 0;
+	}
+	if (raw_code == -16 || raw_code == 13 || raw_code == 14 || raw_code == 25) {
+		*streak = CP_START_INIT_FAIL_MAX;
+		return 1;
 	}
 	if (*streak < CP_START_INIT_FAIL_MAX)
 		++*streak;
@@ -163,11 +175,150 @@ static inline void cpfix_start_window_operands(enum cpfix_start_action action,
 }
 
 /* Delay automatic retry after vendor HOLD has disabled the pumps and restored
- * the buck path. Never turn a transient startup fault into an unplug requirement. */
+ * the buck path. Caller bounds total retries via struct cpfix_start_session. */
 static inline int cpfix_start_backoff_ms(int *failures)
 {
 	if (*failures < CP_START_BACKOFF_STAGES)
 		++*failures;
 	return *failures == 1 ? 2000 : *failures == 2 ? 5000 : 15000;
+}
+
+/*
+ * Bounded per-connection startup_guard FSM (shared verbatim by S6 and tests/fsm_model_test.c).
+ * Guarantees:
+ *   1. Never lets ENTRY cut buck powerpath when PD link is DEAD or TRANSIENT.
+ *   2. Never loops HOLD forever: every fault class terminates into PDM_SM_EXIT (2).
+ *   3. Latched terminated state also overrides EXIT with sm_status=1 (blocking
+ *      pdm_vbat_monitor_workfunc resurrection) until S14 physical detach.
+ */
+enum cpfix_start_override {
+	CP_OVR_NONE = 0,	/* let vendor switch execute normally */
+	CP_OVR_HOLD_EXIT = 1,	/* route to EXIT with sm_status=1 (HOLD) + backoff delay */
+	CP_OVR_TERM_EXIT = 2,	/* route to EXIT with sm_status=2 (terminal 5V buck) */
+	CP_OVR_ENTRY_WAIT = 3,	/* keep ENTRY without cutting powerpath or sending PD reqs */
+};
+
+struct cpfix_start_session {
+	int failures;
+	int hard_faults;
+	int transient_waits;
+	int terminated;
+	int healthy_ms;
+};
+
+struct cpfix_start_verdict {
+	enum cpfix_start_action action;
+	enum cpfix_start_override ovr;
+	int retry_delay_ms;
+};
+
+static inline void cpfix_start_session_reset(struct cpfix_start_session *sess)
+{
+	sess->failures = 0;
+	sess->hard_faults = 0;
+	sess->transient_waits = 0;
+	sess->terminated = 0;
+	sess->healthy_ms = 0;
+}
+
+static inline int cpfix_start_is_hard_fault(const struct cpfix_start_sample *s)
+{
+	unsigned int status = s->converter[0] | s->converter[1];
+
+	if (status & CP_SC_FAULT)
+		return 1;
+	if (s->state == 2 && s->enable_count >= 4)
+		return 1;
+	if (s->state == 1 && s->init_count > 0) {
+		int low = 2 * s->cp_vbat + s->low_gap;
+		int high = 2 * s->cp_vbat + s->high_gap;
+
+		if (s->init_count >= 39 || s->request < s->min_request ||
+		    s->request > s->max_request ||
+		    (((status & CP_SC_ERRORLO) || (!(status & CP_SC_ERRORHI) && s->vbus <= low)) &&
+		     s->request > s->max_request - 40) ||
+		    (((status & CP_SC_ERRORHI) || (!(status & CP_SC_ERRORLO) && s->vbus >= high)) &&
+		     s->request < s->min_request + 40))
+			return 1;
+	}
+	return 0;
+}
+
+/* pd_link matches enum cpfix_pd_link: 0=UNKNOWN, 1=LIVE, 2=TRANSIENT, 3=DEAD. */
+static inline struct cpfix_start_verdict
+cpfix_start_step(struct cpfix_start_session *sess, const struct cpfix_start_sample *s,
+		 int apply, int pd_link, int cur_exit_mode, int dt_ms)
+{
+	struct cpfix_start_verdict v = { CP_START_KEEP, CP_OVR_NONE, 0 };
+
+	v.action = cpfix_start_decide(s);
+	if (!apply)
+		return v;
+
+	/* Rule 1: Dead PD link or latched termination -> terminal PDM_SM_EXIT (2).
+	 * Also converts EXIT(HOLD=1) to EXIT(2) to block vbat_monitor resurrection. */
+	if (sess->terminated || pd_link == 3) {
+		sess->terminated = 1;
+		sess->healthy_ms = 0;
+		if (s->state >= 0 && s->state <= 3) {
+			v.action = CP_START_RECOVER;
+			v.ovr = CP_OVR_TERM_EXIT;
+		} else if (s->state == 4 && cur_exit_mode == 1) {
+			v.ovr = CP_OVR_TERM_EXIT;
+		}
+		return v;
+	}
+
+	/* Rule 2: ENTRY while PD is mid-handshake/renegotiation -> wait cleanly without
+	 * disabling MT6375 powerpath or sending 5V/3A PD requests. */
+	if (s->state == 0 && pd_link == 2) {
+		sess->healthy_ms = 0;
+		if (sess->transient_waits < CP_START_MAX_TRANSIENT_WAITS) {
+			sess->transient_waits++;
+			v.ovr = CP_OVR_ENTRY_WAIT;
+			v.retry_delay_ms = CP_START_TRANSIENT_DELAY_MS;
+		} else {
+			sess->terminated = 1;
+			v.action = CP_START_RECOVER;
+			v.ovr = CP_OVR_TERM_EXIT;
+		}
+		return v;
+	}
+
+	/* Rule 3: Bounded recovery from INIT_VBUS / ENABLE_CP / TUNE failures. */
+	if (v.action == CP_START_RECOVER) {
+		int hard = cpfix_start_is_hard_fault(s);
+
+		sess->healthy_ms = 0;
+		if (hard)
+			sess->hard_faults++;
+		sess->failures++;
+		if (sess->failures > CP_START_MAX_FAILURES ||
+		    sess->hard_faults >= CP_START_MAX_HARD_FAULTS) {
+			sess->terminated = 1;
+			v.ovr = CP_OVR_TERM_EXIT;
+		} else {
+			v.ovr = CP_OVR_HOLD_EXIT;
+			v.retry_delay_ms = sess->failures == 1 ? 2000 :
+					   sess->failures == 2 ? 5000 : 15000;
+		}
+		return v;
+	}
+
+	/* Rule 4: Reset retry budget only after sustained healthy TUNE. */
+	if (cpfix_start_healthy(s)) {
+		if (dt_ms > 0) {
+			sess->healthy_ms += dt_ms;
+			if (sess->healthy_ms >= CP_START_HEALTHY_RESET_MS) {
+				sess->failures = 0;
+				sess->hard_faults = 0;
+				sess->transient_waits = 0;
+				sess->healthy_ms = CP_START_HEALTHY_RESET_MS;
+			}
+		}
+	} else {
+		sess->healthy_ms = 0;
+	}
+	return v;
 }
 #endif

@@ -40,11 +40,16 @@ static int cpfix_pre_p12_request(struct kprobe *p, struct pt_regs *r)
 	tracked = cp_sl.s.tracked;
 	cpfix_sl_step(&cp_sl.s, on && READ_ONCE(cp_source_limit), mv, ma, cp_start_int(base, 0x28c),
 		      vbus, ibus, jiffies_to_msecs(jiffies), &omv, &oma);
-	/* Hard single-master safety cap: when slave pump is off (enabled == 1), never
-	 * ask the charger for more than CP_START_SINGLE_MASTER_MAX_MA on one SC8551 die. */
-	if (on && READ_ONCE(*(u8 *)(base + 0x226)) && !READ_ONCE(*(u8 *)(base + 0x228)) &&
-	    oma > CP_START_SINGLE_MASTER_MAX_MA)
-		oma = CP_START_SINGLE_MASTER_MAX_MA;
+	/* Hard single-master safety cap: when slave pump is off (enabled == 1), leave
+	 * 250 mA PPS CL headroom below S6's 2500 mA cutoff and hold VBUS above 2200 mA. */
+	if (on && READ_ONCE(*(u8 *)(base + 0x226)) && !READ_ONCE(*(u8 *)(base + 0x228))) {
+		int last_req = cp_start_int(base, 0x28c);
+
+		if (oma > CP_START_SINGLE_MASTER_REQ_MA)
+			oma = CP_START_SINGLE_MASTER_REQ_MA;
+		if (ibus >= CP_START_SINGLE_MASTER_HOLD_MA && last_req > 0 && omv > last_req)
+			omv = last_req;
+	}
 	cp_sl.last_req = mv;
 	cp_sl.last_ma = ma;
 	cp_sl.last_out_mv = omv;
@@ -78,7 +83,7 @@ static int cpfix_pre_p12_request(struct kprobe *p, struct pt_regs *r)
 	return 0;
 }
 
-/* S6 outside TUNE and S14 detach: the next TUNE starts free. */
+/* S6 outside TUNE: next TUNE starts free, preserving per-connection sreset_ceil_mv. */
 static void cpfix_sl_forget(void)
 {
 	unsigned long irq;
@@ -90,9 +95,30 @@ static void cpfix_sl_forget(void)
 	raw_spin_unlock_irqrestore(&cp_sl_lock, irq);
 }
 
+/* S14 detach: clear both session state and per-connection soft-reset voltage ceiling. */
+static void cpfix_sl_forget_conn(void)
+{
+	unsigned long irq;
+
+	raw_spin_lock_irqsave(&cp_sl_lock, irq);
+	cpfix_sl_new_connection(&cp_sl.s);
+	cp_sl.track_logged = false;
+	atomic_set(&cpfix_sl_stalled, 0);
+	raw_spin_unlock_irqrestore(&cp_sl_lock, irq);
+}
+
+static void cpfix_sl_record_sreset_mv(int mv)
+{
+	unsigned long irq;
+
+	raw_spin_lock_irqsave(&cp_sl_lock, irq);
+	cpfix_sl_record_sreset(&cp_sl.s, mv);
+	raw_spin_unlock_irqrestore(&cp_sl_lock, irq);
+}
+
 /* on hold mode(0 free 1 hold 2 probe) streak hold_mv cap_ma held_ms holds probes
  * rehold drops, then the last request seen and what was sent, then the session's
- * IBUS high and the requests whose current tracking lowered */
+ * IBUS high, current-tracking count, and per-connection soft-reset voltage ceiling */
 static ssize_t source_limit_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
 {
 	unsigned long irq;
@@ -107,11 +133,11 @@ static ssize_t source_limit_show(struct kobject *kobj, struct kobj_attribute *at
 	return scnprintf(buf, PAGE_SIZE,
 			 "on=%d hold=%d mode=%d streak=%d hold_mv=%d cap_ma=%d held_ms=%ld holds=%lu "
 			 "probes=%lu rehold=%lu drops=%lu last_req=%d/%d sent=%d/%d vbus=%d ibus=%d "
-			 "ibus_high=%d track_ma=%d tracked=%lu\n",
+			 "ibus_high=%d track_ma=%d tracked=%lu sreset_ceil_mv=%d\n",
 			 READ_ONCE(cp_enable) && READ_ONCE(cp_source_limit), s.mode == CP_SL_HOLD, s.mode,
 			 s.n, s.mode != CP_SL_FREE ? s.hold_mv : 0,
 			 s.mode != CP_SL_FREE ? s.plateau + CPFIX_SL_I_MARGIN_MA : 0,
 			 s.mode == CP_SL_HOLD ? (long)(jiffies_to_msecs(jiffies) - s.since) : -1L,
 			 s.holds, s.probes, s.rehold, s.drops, req, ma, omv, oma, vbus, ibus,
-			 s.top, CPFIX_SL_TRACK_MA, s.tracked);
+			 s.top, CPFIX_SL_TRACK_MA, s.tracked, s.sreset_ceil_mv);
 }

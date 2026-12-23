@@ -133,6 +133,7 @@ static void cpfix_hist_poll(void)
 		cpfix_hist_push(&r);
 		cp_hist.have = true;
 		cp_hist.last_ms = r.t_ms;
+		cp_hist.last_state = -1;	/* never suppress the next PDM cycle on dt < 900 ms */
 	}
 	raw_spin_unlock_irqrestore(&cp_hist_lock, irq);
 }

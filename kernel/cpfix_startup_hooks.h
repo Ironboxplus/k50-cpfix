@@ -8,17 +8,19 @@
 static DEFINE_RAW_SPINLOCK(cp_start_lock);
 static struct {
 	struct task_struct *owner;
-	unsigned long pdpm, chip[2], stamp, healthy_since;
+	unsigned long pdpm, chip[2], stamp, last_s6_stamp, unready_since;
 	struct cpfix_start_sample sample;
 	struct cpfix_start_sample published;
+	struct cpfix_start_session sess;
 	enum cpfix_start_action action;
 	enum cpfix_start_action published_action;
+	enum cpfix_pd_link last_pd_link;
 	unsigned long published_stamp;
-	bool published_apply, published_available;
-	bool collecting, apply, healthy;
-	int failures, last_ret, retry_delay_ms, req_fail_streak;
+	bool published_apply, published_available, published_terminated;
+	bool collecting, apply, unready_active, fatal_tcpm_seen;
+	int last_ret, retry_delay_ms, req_fail_streak;
 	bool request_failed;
-	unsigned long scans, recoveries, single_master_holds;
+	unsigned long scans, recoveries, terminations, single_master_holds;
 	unsigned long detaches;		/* S14 count, read by the PD recovery poll */
 } cp_start;
 
@@ -46,8 +48,11 @@ static int cpfix_pre_start_begin(struct kprobe *p, struct pt_regs *r)
 		return 0;
 	raw_spin_lock_irqsave(&cp_start_lock, irq);
 	if (cp_start.pdpm != base) {
-		cp_start.failures = 0;
-		cp_start.healthy = false;
+		cpfix_start_session_reset(&cp_start.sess);
+		cp_start.unready_active = false;
+		cp_start.fatal_tcpm_seen = false;
+		cp_start.last_s6_stamp = 0;
+		cp_start.last_pd_link = CP_PD_UNKNOWN;
 	}
 	cp_start.retry_delay_ms = 0;
 	if (cp_start_int(base, 0x218) == 0) {
@@ -119,14 +124,44 @@ static int cpfix_pre_start_converter(struct kprobe *p, struct pt_regs *r)
 	return 0;
 }
 
+/* Lockless single-byte TCPC read of PD link liveness (no lock, I2C, or sleep). */
+static enum cpfix_pd_link cp_start_read_pd_link(unsigned long now_jiffies)
+{
+	struct tcpc_device *tcpc = READ_ONCE(cpfix_tcpc);
+	int attach, pe_ready, pd_conn, pe_state;
+	unsigned int unready_ms = 0;
+
+	if (!tcpc)
+		return CP_PD_UNKNOWN;
+	attach = tcpm_inquire_typec_attach_state(tcpc);
+	pe_ready = tcpm_inquire_pd_pe_ready(tcpc);
+	pd_conn = tcpm_inquire_pd_connected(tcpc);
+	pe_state = tcpm_inquire_pd_state_curr(tcpc);
+	if (attach == CPFIX_TYPEC_ATTACHED_SNK && (!pe_ready || !pd_conn)) {
+		if (!cp_start.unready_active) {
+			cp_start.unready_active = true;
+			cp_start.unready_since = now_jiffies;
+		}
+		unready_ms = jiffies_to_msecs(now_jiffies - cp_start.unready_since);
+	} else {
+		cp_start.unready_active = false;
+	}
+	return cpfix_pd_link_classify(1, attach, pe_ready, pd_conn, pe_state,
+				      unready_ms, cp_start.fatal_tcpm_seen ? 1 : 0);
+}
+
 /* State dispatch before its original jump table. EXIT executes ordinary vendor
  * pump-disable, adapter fallback and buck power-path restoration in process context. */
 static int cpfix_pre_start_dispatch(struct kprobe *p, struct pt_regs *r)
 {
-	unsigned long irq, base = r->regs[19];
+	unsigned long irq, base = r->regs[19], now_j = jiffies;
 	struct cpfix_start_sample *s = &cp_start.sample;
-	int max_dt, max_apdo;
-	bool on = cpfix_on(p), owned;
+	struct cpfix_start_verdict v;
+	enum cpfix_pd_link pd_link = CP_PD_UNKNOWN;
+	int max_dt, max_apdo, cur_exit_mode, dt_ms = 0, newly_term = 0;
+	int term_state = 0, term_failures = 0, term_hard = 0;
+	bool on = cpfix_on(p), owned, was_term;
+
 	if (!READ_ONCE(cpfix_armed))
 		return 0;
 	raw_spin_lock_irqsave(&cp_start_lock, irq);
@@ -155,35 +190,64 @@ static int cpfix_pre_start_dispatch(struct kprobe *p, struct pt_regs *r)
 	s->min_request = 3600; /* installed vendor's initial-request floor */
 	s->max_request = min(max_dt, max_apdo);
 	s->request_failed = cp_start.request_failed;
-	if (time_after(jiffies, cp_start.stamp + msecs_to_jiffies(1000)))
+	if (time_after(now_j, cp_start.stamp + msecs_to_jiffies(1000)))
 		s->valid = 0;
-	cp_start.action = cpfix_start_decide(s);
+
+	if (cp_start.last_s6_stamp) {
+		unsigned long delta = jiffies_to_msecs(now_j - cp_start.last_s6_stamp);
+		dt_ms = delta > 2000 ? 2000 : (int)delta;
+	}
+	cp_start.last_s6_stamp = now_j;
+
+	pd_link = cp_start_read_pd_link(now_j);
+	cp_start.last_pd_link = pd_link;
+	cur_exit_mode = cp_start_int(base, 0x21c);
+	was_term = cp_start.sess.terminated != 0;
+
+	v = cpfix_start_step(&cp_start.sess, s, cp_start.apply ? 1 : 0,
+			     (int)pd_link, cur_exit_mode, dt_ms);
+	cp_start.action = v.action;
 	cp_start.scans++;
-	if (cp_start.apply && cp_start.action == CP_START_RECOVER) {
-		cp_start.retry_delay_ms = cpfix_start_backoff_ms(&cp_start.failures);
+
+	if (v.ovr == CP_OVR_HOLD_EXIT) {
+		cp_start.retry_delay_ms = v.retry_delay_ms;
 		cp_start.recoveries++;
-		WRITE_ONCE(*(int *)(base + 0x21c), 1); /* vendor HOLD, not terminal EXIT */
+		WRITE_ONCE(*(int *)(base + 0x21c), 1); /* vendor HOLD, bounded retry */
 		WRITE_ONCE(*(int *)(base + 0x218), 4);
 		set_w(r, 9, 4);
-	}
-	if (cp_start.apply && cpfix_start_healthy(s)) {
-		if (!cp_start.healthy) {
-			cp_start.healthy = true;
-			cp_start.healthy_since = jiffies;
-		} else if (time_after_eq(jiffies, cp_start.healthy_since + msecs_to_jiffies(5000))) {
-			cp_start.failures = 0;
+	} else if (v.ovr == CP_OVR_TERM_EXIT) {
+		cp_start.retry_delay_ms = 0;
+		cp_start.terminations++;
+		WRITE_ONCE(*(int *)(base + 0x21c), 2); /* terminal PDM_SM_EXIT -> 5V buck */
+		if (s->state != 4) {
+			WRITE_ONCE(*(int *)(base + 0x218), 4);
+			set_w(r, 9, 4);
 		}
-	} else {
-		cp_start.healthy = false;
+		if (!was_term) {
+			newly_term = 1;
+			term_state = s->state;
+			term_failures = cp_start.sess.failures;
+			term_hard = cp_start.sess.hard_faults;
+		}
+	} else if (v.ovr == CP_OVR_ENTRY_WAIT) {
+		cp_start.retry_delay_ms = v.retry_delay_ms;
+		/* Jump to vendor switch default (pdm_main_sm+0x778 -> 0x1090 -> S13):
+		 * keeps pdpm->state == 0 without cutting powerpath or sending PD requests. */
+		set_w(r, 9, 5);
 	}
+
 	/* Do not expose a partially filled sample while the next I2C reads run. */
 	cp_start.published = *s;
 	cp_start.published_action = cp_start.action;
 	cp_start.published_apply = cp_start.apply;
+	cp_start.published_terminated = cp_start.sess.terminated != 0;
 	cp_start.published_stamp = cp_start.stamp;
 	cp_start.published_available = true;
 out:
 	raw_spin_unlock_irqrestore(&cp_start_lock, irq);
+	if (newly_term)
+		pr_warn("startup_guard: terminal fallback to 5V buck (state=%d pd_link=%d failures=%d hard=%d)\n",
+			term_state, (int)pd_link, term_failures, term_hard);
 	/* the app's timeline: this cycle's completed reads (after a RECOVER above: state 4) */
 	if (owned)
 		cpfix_hist_pdm(base);
@@ -224,8 +288,11 @@ static int cpfix_pre_start_detached(struct kprobe *p, struct pt_regs *r)
 		cp_start.owner = NULL;
 		cp_start.collecting = false;
 		cp_start.apply = false;
-		cp_start.healthy = false;
-		cp_start.failures = 0;
+		cpfix_start_session_reset(&cp_start.sess);
+		cp_start.unready_active = false;
+		cp_start.fatal_tcpm_seen = false;
+		cp_start.last_s6_stamp = 0;
+		cp_start.last_pd_link = CP_PD_UNKNOWN;
 		cp_start.request_failed = false;
 		cp_start.req_fail_streak = 0;
 		cp_start.last_ret = 0;
@@ -233,10 +300,12 @@ static int cpfix_pre_start_detached(struct kprobe *p, struct pt_regs *r)
 		cp_start.published.valid = 0;
 		cp_start.published_apply = false;
 		cp_start.published_available = false;
+		cp_start.published_terminated = false;
 		cp_start.detaches++;
+		atomic_set(&cpfix_session_sresets, 0);
 		cpfix_ovp_forget();
 		cpfix_sreset_forget();
-		cpfix_sl_forget();
+		cpfix_sl_forget_conn();
 	}
 	raw_spin_unlock_irqrestore(&cp_start_lock, irq);
 	return 0;
@@ -297,18 +366,24 @@ static int cpfix_pre_start_enabled(struct kprobe *p, struct pt_regs *r)
 }
 
 /* Three call-site returns, not a global PD hook. Preserve the original return value
- * and vendor handling; tolerate non-fatal REJECT (3) and brief INIT_VBUS retries. */
+ * and vendor handling; fail fast on fatal raw TCPM codes (-16, 13, 14, 25). */
 static int cpfix_pre_start_pd_result(struct kprobe *p, struct pt_regs *r)
 {
 	unsigned long irq;
+	int raw_code;
+
 	cpfix_on(p);
 	if (!READ_ONCE(cpfix_armed))
 		return 0;
+	raw_code = cpfix_p11a_last_code();
 	raw_spin_lock_irqsave(&cp_start_lock, irq);
 	if (cp_start_owned(r->regs[19]) && cp_start.sample.pd_type == 4) {
 		cp_start.last_ret = (int)r->regs[0];
+		if (cpfix_tcpm_is_fatal(raw_code))
+			cp_start.fatal_tcpm_seen = true;
 		cp_start.request_failed = cpfix_start_pd_fail_next(
-			cp_start.sample.state, cp_start.last_ret, 0, &cp_start.req_fail_streak);
+			cp_start.sample.state, cp_start.last_ret, raw_code, 0,
+			&cp_start.req_fail_streak);
 	}
 	raw_spin_unlock_irqrestore(&cp_start_lock, irq);
 	return 0;
@@ -376,13 +451,22 @@ static int cpfix_pre_p18_init_ma(struct kprobe *p, struct pt_regs *r)
 static ssize_t startup_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
 {
 	struct cpfix_start_sample s;
-	unsigned long irq, scans, recoveries, sm_holds;
+	unsigned long irq, scans, recoveries, terms, sm_holds;
 	long age;
-	int action, failures, ret, apply;
+	int action, failures, hard_faults, terminated, pd_link, ret, apply;
+
 	raw_spin_lock_irqsave(&cp_start_lock, irq);
 	s = cp_start.published;
-	action = cp_start.published_action; failures = cp_start.failures; ret = cp_start.last_ret;
-	apply = cp_start.published_apply; scans = cp_start.scans; recoveries = cp_start.recoveries;
+	action = cp_start.published_action;
+	failures = cp_start.sess.failures;
+	hard_faults = cp_start.sess.hard_faults;
+	terminated = cp_start.sess.terminated;
+	pd_link = (int)cp_start.last_pd_link;
+	ret = cp_start.last_ret;
+	apply = cp_start.published_apply;
+	scans = cp_start.scans;
+	recoveries = cp_start.recoveries;
+	terms = cp_start.terminations;
 	sm_holds = cp_start.single_master_holds;
 	age = cp_start.published_available ?
 		(long)jiffies_to_msecs(jiffies - cp_start.published_stamp) : -1;
@@ -390,8 +474,10 @@ static ssize_t startup_show(struct kobject *kobj, struct kobj_attribute *attr, c
 	return scnprintf(buf, PAGE_SIZE,
 		"state=%d mode=%d pd_type=%d bypass=%d valid=%#x converter=%02x,%02x enabled=%u "
 		"vbus=%d cp_vbat=%d bms_vbat=%d request=%d action=%d apply=%d "
-		"failures=%d pd_ret=%d scans=%lu recoveries=%lu single_master=%lu age_ms=%ld\n",
+		"failures=%d hard_faults=%d terminated=%d pd_link=%d pd_ret=%d "
+		"scans=%lu recoveries=%lu terminations=%lu single_master=%lu age_ms=%ld\n",
 		s.state, s.mode, s.pd_type, s.bypass, s.valid, s.converter[0], s.converter[1], s.enabled,
-		s.vbus, s.cp_vbat, s.bms_vbat, s.request, action, apply, failures, ret,
-		scans, recoveries, sm_holds, age);
+		s.vbus, s.cp_vbat, s.bms_vbat, s.request, action, apply,
+		failures, hard_faults, terminated, pd_link, ret,
+		scans, recoveries, terms, sm_holds, age);
 }

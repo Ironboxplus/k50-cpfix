@@ -447,8 +447,9 @@ static void test_pdr(void)
 	EQ(s.last_restore_ms, 4000, "12-06: re-attach to PE ready");
 	EQ(s.reattaches, 1, "12-06: one action counted");
 
-	/* PD comes back after every re-attach but is lost again a minute later: the attempts
-	 * survive the detaches they cause, so 3 at 5 min, then 1 per 30 min */
+	/* PD comes back after every re-attach but relapses a minute later (< CPFIX_PDR_RELAPSE_MS):
+	 * crash-after-restore lockout stops further re-attaches after 1 attempt so the phone stays
+	 * safely on 5 V buck instead of oscillating forever. */
 	s = (struct cpfix_pdr){ 0 };
 	n = 0; last = 0; lost_at = 0;
 	for (t = 0; t <= 3 * 3600000U; t += 2000) {
@@ -457,18 +458,36 @@ static void test_pdr(void)
 		if (n && t - last < 4000)
 			link = CP_PDR_GONE;		/* re-attaching */
 		if (cpfix_pdr_step(&s, 1, 1, link, 1, t) == CP_PDR_REATTACH) {
-			if (n && t - last < (n < CPFIX_PDR_CAP ? CPFIX_PDR_GAP_MS : CPFIX_PDR_SLOW_GAP_MS))
+			if (n && t - last < CPFIX_PDR_GAP_MS)
 				gaps_ok = 0;
 			cpfix_pdr_new_connection(&s);
 			last = t;
-			lost_at = t + 64000;		/* ready at +4 s, lost again at +64 s */
+			lost_at = t + 64000;		/* ready at +4 s, relapses at +64 s (< 180 s) */
 			n++;
 		}
 	}
-	EQ(gaps_ok, 1, "lost again and again: spacing as for one connection");
-	EQ(n, 3 + (3 * 3600000 - 10000 - 2 * 300000) / 1800000, "lost again and again: 3 fast + slow ones");
-	EQ(s.restored, (unsigned long)n, "lost again and again: every re-attach restored PD");
-	EQ(s.not_restored, 0, "lost again and again: none timed out");
+	EQ(gaps_ok, 1, "relapsing charger: spacing respected");
+	EQ(n, 1, "relapsing charger: locked out after 1 fast relapse");
+	EQ(s.locked, 1, "relapsing charger: locked flag set");
+	EQ(s.restored, 1, "relapsing charger: first attempt restored once before relapse");
+	EQ(s.not_restored, 0, "relapsing charger: none timed out");
+
+	/* Slow relapse (> 180 s): capped strictly at CPFIX_PDR_CAP (2), no 30-min infinite loop */
+	s = (struct cpfix_pdr){ 0 };
+	n = 0; last = 0; lost_at = 0;
+	for (t = 0; t <= 3 * 3600000U; t += 2000) {
+		enum cpfix_pdr_link link = t >= lost_at ? CP_PDR_LOST : CP_PDR_READY;
+
+		if (n && t - last < 4000)
+			link = CP_PDR_GONE;
+		if (cpfix_pdr_step(&s, 1, 1, link, 1, t) == CP_PDR_REATTACH) {
+			cpfix_pdr_new_connection(&s);
+			last = t;
+			lost_at = t + 360000;		/* survives 6 min (> 3 min relapse window) */
+			n++;
+		}
+	}
+	EQ(n, CPFIX_PDR_CAP, "slow relapse: strictly capped at CPFIX_PDR_CAP (2) per connection");
 
 	/* the re-attach does not bring PD back: after its detach the PDM never sees pd_type 4
 	 * again (apdo_seen 0, the PE is not read), so nothing more until a real replug */
@@ -486,22 +505,20 @@ static void test_pdr(void)
 	EQ(pdr_run(&s, 1, 1, CP_PDR_LOST, 1, 12000, 20000, 0), 0, "streak restarted");
 	EQ(cpfix_pdr_step(&s, 1, 1, CP_PDR_LOST, 1, 22000), CP_PDR_REATTACH, "10 s after restart");
 
-	/* the source never answers: 3 per connection 5 min apart, then 1 per 30 min */
+	/* the source never answers: strictly CPFIX_PDR_CAP (2) attempts 5 min apart, then stops */
 	s = (struct cpfix_pdr){ 0 };
 	n = 0; last = 0;
 	for (t = 0; t <= 3 * 3600000U; t += 2000)
 		if (cpfix_pdr_step(&s, 1, 1, CP_PDR_LOST, 1, t) == CP_PDR_REATTACH) {
-			if (n && t - last < (n < CPFIX_PDR_CAP ? CPFIX_PDR_GAP_MS : CPFIX_PDR_SLOW_GAP_MS))
+			if (n && t - last < CPFIX_PDR_GAP_MS)
 				gaps_ok = 0;
-			if (n == 2)
-				EQ(t, 10000 + 2 * CPFIX_PDR_GAP_MS, "3rd attempt");
-			if (n == 3)
-				EQ(t, 10000 + 2 * CPFIX_PDR_GAP_MS + CPFIX_PDR_SLOW_GAP_MS, "4th after 30 min");
+			if (n == 1)
+				EQ(t, 10000 + CPFIX_PDR_GAP_MS, "2nd attempt after 5 min");
 			last = t;
 			n++;
 		}
-	EQ(gaps_ok, 1, "spacing never shorter than 5 min, 30 min after the cap");
-	EQ(n, 3 + (3 * 3600000 - 10000 - 2 * 300000) / 1800000, "3 h: 3 fast + slow ones, never stops");
+	EQ(gaps_ok, 1, "spacing never shorter than 5 min");
+	EQ(n, CPFIX_PDR_CAP, "3 h unanswered: strictly capped at 2 attempts (no infinite loop)");
 	EQ(s.not_restored, (unsigned long)n, "every attempt timed out after 60 s");
 	EQ(s.restored, 0, "none restored");
 
@@ -721,90 +738,49 @@ static void test_ovp_guard(void)
 	   "P15 inactive when disabled");
 }
 
-static void test_p16_and_reneg(void)
+static void test_pd_link_classifier(void)
 {
-	struct cpfix_discard_hist h = { { 0 }, 0 };
-
-	/* 676564.348 & 676645.266 & 562213: TX_DISCARD(8) during SNK_SRESET(40) / SNK_SEND_SRESET(39) */
-	EQ(cpfix_p16_rescue_discard(1, 3, 8, 40, &h, 1000), 1, "P16 rescues TX_DISCARD in SNK_SRESET");
-	EQ(cpfix_p16_rescue_discard(1, 3, 8, 39, &h, 1500), 1, "P16 rescues TX_DISCARD in SNK_SEND_SRESET");
-	EQ(cpfix_p16_rescue_discard(1, 3, 7, 40, &h, 1600), 0, "P16 leaves TX_FAILED(7) untouched");
-	EQ(cpfix_p16_rescue_discard(1, 3, 8, 34, &h, 1600), 0, "P16 ignores SNK_READY(34)");
-	EQ(cpfix_p16_rescue_discard(1, 3, 8, 35, &h, 1600), 0, "P16 ignores SNK_HRESET(35)");
-	EQ(cpfix_p16_rescue_discard(1, 0, 8, 40, &h, 1600), 0, "P16 off when sreset_limit == 0");
-	EQ(cpfix_p16_rescue_discard(0, 3, 8, 40, &h, 1600), 0, "P16 off when disabled");
-	EQ(cpfix_p16_rescue_discard(1, 3, 8, 40, &h, 2000), 1, "P16 3rd rescue in 5 s");
-	EQ(cpfix_p16_rescue_discard(1, 3, 8, 40, &h, 2500), 1, "P16 4th rescue in 5 s");
-	EQ(cpfix_p16_rescue_discard(1, 3, 8, 40, &h, 2600), 0, "P16 budget exhausted -> vendor HRESET");
-	EQ(cpfix_p16_rescue_discard(1, 3, 8, 40, &h, 6000), 1, "P16 old entry expired at +5000 ms");
-
-	/* u32 wraparound across 0xffffffff */
-	h.n = 0;
-	EQ(cpfix_p16_rescue_discard(1, 3, 8, 40, &h, 0xfffff800U), 1, "P16 wrap 1");
-	EQ(cpfix_p16_rescue_discard(1, 3, 8, 40, &h, 0xfffffc00U), 1, "P16 wrap 2");
-	EQ(cpfix_p16_rescue_discard(1, 3, 8, 40, &h, 0x00000100U), 1, "P16 wrap 3");
-	EQ(cpfix_p16_rescue_discard(1, 3, 8, 40, &h, 0x00000200U), 1, "P16 wrap 4");
-	EQ(cpfix_p16_rescue_discard(1, 3, 8, 40, &h, 0x00000300U), 0, "P16 wrap budget exhausted");
-	EQ(cpfix_p16_rescue_discard(1, 3, 8, 40, &h, 0xfffff800U + 5000U), 1, "P16 wrap expired");
-
-	/* 677081.304 P11c transient renegotiation grace window */
-	EQ(cpfix_pe_renegotiating(CPFIX_TYPEC_ATTACHED_SNK, 30), 1, "SNK_WAIT_CAP is renegotiating");
-	EQ(cpfix_pe_renegotiating(CPFIX_TYPEC_ATTACHED_SNK, 31), 1, "SNK_EVA_CAP is renegotiating");
-	EQ(cpfix_pe_renegotiating(CPFIX_TYPEC_ATTACHED_SNK, 32), 1, "SNK_SEL_CAP is renegotiating");
-	EQ(cpfix_pe_renegotiating(CPFIX_TYPEC_ATTACHED_SNK, 33), 1, "SNK_TRANS_SINK is renegotiating");
-	EQ(cpfix_pe_renegotiating(CPFIX_TYPEC_ATTACHED_SNK, 39), 1, "SNK_SEND_SRESET is renegotiating");
-	EQ(cpfix_pe_renegotiating(CPFIX_TYPEC_ATTACHED_SNK, 40), 1, "SNK_SRESET is renegotiating");
-	EQ(cpfix_pe_renegotiating(CPFIX_TYPEC_ATTACHED_SNK, 145), 1, "SEND_SRESET_TX is renegotiating");
-	EQ(cpfix_pe_renegotiating(CPFIX_TYPEC_ATTACHED_SNK, 146), 1, "RECV_SRESET_TX is renegotiating");
-	EQ(cpfix_pe_renegotiating(CPFIX_TYPEC_ATTACHED_SNK, 147), 1, "SEND_SRESET_STANDBY is renegotiating");
-	EQ(cpfix_pe_renegotiating(CPFIX_TYPEC_ATTACHED_SNK, 35), 0, "SNK_HRESET exits immediately");
-	EQ(cpfix_pe_renegotiating(CPFIX_TYPEC_ATTACHED_SNK, 29), 0, "SNK_DISC exits immediately");
-	EQ(cpfix_pe_renegotiating(CPFIX_TYPEC_ATTACHED_SNK, 34), 0, "SNK_READY handled by contract path");
-	EQ(cpfix_pe_renegotiating(0, 30), 0, "detached exits immediately");
-
-	EQ(cpfix_p11c_reneg_hold(1, 3, 1, CPFIX_PDM_TUNE, CPFIX_PDM_PD_APDO, 1, 0, 0, 10000), 1,
-	   "P11c starts grace window on first renegotiating cycle");
-	EQ(cpfix_p11c_reneg_hold(1, 3, 1, CPFIX_PDM_TUNE, CPFIX_PDM_PD_APDO, 1, 1, 10000, 10190), 1,
-	   "P11c holds at 190 ms (677081.304 replay)");
-	EQ(cpfix_p11c_reneg_hold(1, 3, 1, CPFIX_PDM_TUNE, CPFIX_PDM_PD_APDO, 1, 1, 10000, 11000), 1,
-	   "P11c holds at exact 1000 ms boundary");
-	EQ(cpfix_p11c_reneg_hold(1, 3, 1, CPFIX_PDM_TUNE, CPFIX_PDM_PD_APDO, 1, 1, 10000, 11001), 0,
-	   "P11c exits after 1000 ms grace expires");
-	EQ(cpfix_p11c_reneg_hold(1, 3, 1, CPFIX_PDM_TUNE, CPFIX_PDM_PD_APDO, 0, 1, 10000, 10190), 0,
-	   "P11c exits immediately on SNK_HRESET / SNK_DISC");
-	EQ(cpfix_p11c_reneg_hold(1, 0, 1, CPFIX_PDM_TUNE, CPFIX_PDM_PD_APDO, 1, 0, 0, 10000), 0,
-	   "P11c grace off when sreset_limit == 0");
+	EQ(cpfix_pd_link_classify(0, 1, 0, 0, 29, 99999, 1), CP_PD_UNKNOWN, "no tcpc -> UNKNOWN");
+	EQ(cpfix_pd_link_classify(1, 0, 1, 1, 34, 0, 0), CP_PD_DEAD, "detached -> DEAD");
+	EQ(cpfix_pd_link_classify(1, 1, 1, 1, 34, 0, 0), CP_PD_LIVE, "SNK_READY connected -> LIVE");
+	EQ(cpfix_pd_link_classify(1, 1, 0, 0, 29, 0, 1), CP_PD_DEAD, "SNK_DISC + fatal TCPM -> DEAD immediately");
+	EQ(cpfix_pd_link_classify(1, 1, 0, 0, 29, 1500, 0), CP_PD_DEAD, "SNK_DISC >=1.5 s -> DEAD");
+	EQ(cpfix_pd_link_classify(1, 1, 0, 0, 29, 200, 0), CP_PD_TRANSIENT, "brief SNK_DISC <1.5 s -> TRANSIENT");
+	EQ(cpfix_pd_link_classify(1, 1, 0, 0, 30, 500, 0), CP_PD_TRANSIENT, "SNK_WAIT_CAP 0.5 s -> TRANSIENT");
+	EQ(cpfix_pd_link_classify(1, 1, 0, 0, 30, 4000, 0), CP_PD_DEAD, "SNK_WAIT_CAP >=4 s -> DEAD");
+	EQ(cpfix_pd_link_classify(1, 1, 0, 0, 148, 0, 0), CP_PD_DEAD, "IDLE1 -> DEAD");
+	EQ(cpfix_tcpm_is_fatal(-16), 1, "-16 INVALID_POLICY is fatal");
+	EQ(cpfix_tcpm_is_fatal(25), 1, "25 BKTOUT is fatal");
+	EQ(cpfix_tcpm_is_fatal(13), 1, "13 HReset0 is fatal");
+	EQ(cpfix_tcpm_is_fatal(17), 0, "17 PEBusy is transient");
+	EQ(cpfix_tcpm_is_fatal(0), 0, "0 OK is not fatal");
 }
 
 static void test_fast_ramp_steps(void)
 {
-	/* P19: high-voltage vbatt_step acceleration (fv=4440, cv_hold_mv=20, floor=70, fast5=170) */
-	EQ(cpfix_vbat_ramp_diff(1, 1, 0, 0, 401, 20), 401, "P19 >400 mV already step 5 (no-op)");
-	EQ(cpfix_vbat_ramp_diff(1, 1, 0, 0, 400, 20), 401, "P19 400 mV -> step 5");
-	EQ(cpfix_vbat_ramp_diff(1, 1, 0, 0, 171, 20), 401, "P19 171 mV (vbatt 4269) -> step 5");
-	EQ(cpfix_vbat_ramp_diff(1, 1, 0, 0, 170, 20), 201, "P19 170 mV (vbatt 4270) -> step 2");
-	EQ(cpfix_vbat_ramp_diff(1, 1, 0, 0, 71, 20), 201, "P19 71 mV (vbatt 4369) -> step 2");
-	EQ(cpfix_vbat_ramp_diff(1, 1, 0, 0, 70, 20), 70, "P19 70 mV (vbatt 4370) left for gentle step 1");
-	EQ(cpfix_vbat_ramp_diff(1, 1, 0, 0, 20, 20), 20, "P19 20 mV untouched for P13 cv_hold");
-	EQ(cpfix_vbat_ramp_diff(1, 1, 0, 0, 5, 20), 5, "P19 5 mV untouched");
-	EQ(cpfix_vbat_ramp_diff(1, 1, 0, 0, 0, 20), 0, "P19 0 mV untouched");
-	EQ(cpfix_vbat_ramp_diff(1, 1, 0, 0, -15, 20), -15, "P19 negative diff (over fv) untouched");
+	/* P19: strictly capped at step=2 (+40 mV, 201), NEVER step=5 (401), load/sag/sreset gated */
+	EQ(cpfix_vbat_ramp_diff(1, 1, 0, 0, 0, 800, 100, 401, 20), 401, "P19 >400 mV untouched (stock 5)");
+	EQ(cpfix_vbat_ramp_diff(1, 1, 0, 0, 0, 800, 100, 250, 20), 250, "P19 >200 mV untouched (stock 2, never boosted to 5)");
+	EQ(cpfix_vbat_ramp_diff(1, 1, 0, 0, 0, 800, 100, 200, 20), 201, "P19 200 mV -> step 2");
+	EQ(cpfix_vbat_ramp_diff(1, 1, 0, 0, 0, 800, 100, 71, 20), 201, "P19 71 mV (vbatt 4369) -> step 2");
+	EQ(cpfix_vbat_ramp_diff(1, 1, 0, 0, 0, 800, 100, 70, 20), 70, "P19 70 mV (vbatt 4370) left for gentle step 1");
+	EQ(cpfix_vbat_ramp_diff(1, 1, 0, 0, 0, 800, 100, 20, 20), 20, "P19 20 mV untouched for P13 cv_hold");
+	EQ(cpfix_vbat_ramp_diff(1, 1, 0, 0, 0, 800, 100, -15, 20), -15, "P19 negative diff untouched");
 	/* P19 respects larger cv_hold_mv floor and all safety gates */
-	EQ(cpfix_vbat_ramp_diff(1, 1, 0, 0, 70, 50), 70, "P19 cv_hold_mv=50 boundary untouched");
-	EQ(cpfix_vbat_ramp_diff(1, 1, 0, 0, 71, 50), 201, "P19 cv_hold_mv=50 + 71 mV -> step 2");
-	EQ(cpfix_vbat_ramp_diff(1, 1, 0, 0, 80, 80), 80, "P19 custom cv_hold_mv=80 never overridden");
-	EQ(cpfix_vbat_ramp_diff(1, 1, 0, 0, 180, 80), 201, "P19 custom cv_hold_mv=80 keeps 100 mV step-2 band");
-	EQ(cpfix_vbat_ramp_diff(1, 1, 0, 0, 181, 80), 401, "P19 custom cv_hold_mv=80 + 101 mV -> step 5");
-	EQ(cpfix_vbat_ramp_diff(0, 1, 0, 0, 100, 20), 100, "P19 off passes diff unchanged");
-	EQ(cpfix_vbat_ramp_diff(1, 0, 0, 0, 100, 20), 100, "P19 fast_ramp=0 passes diff unchanged");
-	EQ(cpfix_vbat_ramp_diff(1, 1, 1, 0, 100, 20), 100, "P19 unsafe (bypass/single-master) never boosts");
-	EQ(cpfix_vbat_ramp_diff(1, 1, 0, 1, 100, 20), 100, "P19 source_limit held/probe never boosts");
+	EQ(cpfix_vbat_ramp_diff(1, 1, 0, 0, 0, 800, 100, 80, 80), 80, "P19 custom cv_hold_mv=80 never overridden");
+	EQ(cpfix_vbat_ramp_diff(0, 1, 0, 0, 0, 800, 100, 100, 20), 100, "P19 off unchanged");
+	EQ(cpfix_vbat_ramp_diff(1, 0, 0, 0, 0, 800, 100, 100, 20), 100, "P19 fast_ramp=0 unchanged");
+	EQ(cpfix_vbat_ramp_diff(1, 1, 1, 0, 0, 800, 100, 100, 20), 100, "P19 unsafe (bypass/single-master) unchanged");
+	EQ(cpfix_vbat_ramp_diff(1, 1, 0, 1, 0, 800, 100, 100, 20), 100, "P19 source_limit held/probe unchanged");
+	EQ(cpfix_vbat_ramp_diff(1, 1, 0, 0, 1, 800, 100, 100, 20), 100, "P19 after soft reset unchanged");
+	EQ(cpfix_vbat_ramp_diff(1, 1, 0, 0, 0, 1500, 100, 100, 20), 100, "P19 stands down at IBUS >= 1500 mA");
+	EQ(cpfix_vbat_ramp_diff(1, 1, 0, 0, 0, 800, 200, 100, 20), 100, "P19 stands down at sag >= 200 mV");
 
 	/* Composed P19 -> P13 invariant: P19 never bypasses P13 hold band or downward steps */
 	for (int hold = 5; hold <= 50; hold += 5) {
 		int bad = 0;
 		for (int d = -20; d <= 450; d++) {
-			int after_p19 = cpfix_vbat_ramp_diff(1, 1, 0, 0, d, hold);
+			int after_p19 = cpfix_vbat_ramp_diff(1, 1, 0, 0, 0, 800, 100, d, hold);
 			int after_p13 = cpfix_cv_step_diff(1, after_p19, hold);
 			if (d <= hold && after_p13 != cpfix_cv_step_diff(1, d, hold))
 				bad++;
@@ -812,21 +788,16 @@ static void test_fast_ramp_steps(void)
 		EQ(bad, 0, "P19 -> P13 preserves hold band and downward steps");
 	}
 
-	/* P20: low-FCC ibatt_step acceleration (fast2=500, fast5=2000) */
-	EQ(cpfix_ibat_ramp_diff(1, 1, 0, 0, 6001), 6001, "P20 >6000 mA already step 5 (no-op)");
-	EQ(cpfix_ibat_ramp_diff(1, 1, 0, 0, 6000), 6001, "P20 6000 mA -> step 5");
-	EQ(cpfix_ibat_ramp_diff(1, 1, 0, 0, 2400), 6001, "P20 2400 mA (20W start) -> step 5");
-	EQ(cpfix_ibat_ramp_diff(1, 1, 0, 0, 2001), 6001, "P20 2001 mA -> step 5");
-	EQ(cpfix_ibat_ramp_diff(1, 1, 0, 0, 2000), 4001, "P20 2000 mA -> step 2");
-	EQ(cpfix_ibat_ramp_diff(1, 1, 0, 0, 501), 4001, "P20 501 mA -> step 2");
-	EQ(cpfix_ibat_ramp_diff(1, 1, 0, 0, 500), 500, "P20 500 mA left for gentle step 1");
-	EQ(cpfix_ibat_ramp_diff(1, 1, 0, 0, 100), 100, "P20 100 mA untouched");
-	EQ(cpfix_ibat_ramp_diff(1, 1, 0, 0, 0), 0, "P20 0 mA untouched");
-	EQ(cpfix_ibat_ramp_diff(1, 1, 0, 0, -200), -200, "P20 negative diff untouched");
-	EQ(cpfix_ibat_ramp_diff(0, 1, 0, 0, 2500), 2500, "P20 off passes diff unchanged");
-	EQ(cpfix_ibat_ramp_diff(1, 0, 0, 0, 2500), 2500, "P20 fast_ramp=0 passes diff unchanged");
-	EQ(cpfix_ibat_ramp_diff(1, 1, 1, 0, 2500), 2500, "P20 unsafe (bypass/single-master) never boosts");
-	EQ(cpfix_ibat_ramp_diff(1, 1, 0, 1, 2500), 2500, "P20 source_limit held/probe never boosts");
+	/* P20: strictly capped at step=2 (+40 mV, 4001), NEVER step=5 (6001) */
+	EQ(cpfix_ibat_ramp_diff(1, 1, 0, 0, 0, 800, 100, 6001), 6001, "P20 >6000 mA untouched");
+	EQ(cpfix_ibat_ramp_diff(1, 1, 0, 0, 0, 800, 100, 4500), 4500, "P20 >4000 mA untouched (never boosted to 5)");
+	EQ(cpfix_ibat_ramp_diff(1, 1, 0, 0, 0, 800, 100, 2400), 4001, "P20 2400 mA (20W start) -> step 2");
+	EQ(cpfix_ibat_ramp_diff(1, 1, 0, 0, 0, 800, 100, 501), 4001, "P20 501 mA -> step 2");
+	EQ(cpfix_ibat_ramp_diff(1, 1, 0, 0, 0, 800, 100, 500), 500, "P20 500 mA left for gentle step 1");
+	EQ(cpfix_ibat_ramp_diff(1, 1, 0, 0, 0, 800, 100, -200), -200, "P20 negative diff untouched");
+	EQ(cpfix_ibat_ramp_diff(1, 1, 0, 0, 0, 1500, 100, 2400), 2400, "P20 stands down at IBUS >= 1500 mA");
+	EQ(cpfix_ibat_ramp_diff(1, 1, 0, 0, 0, 800, 200, 2400), 2400, "P20 stands down at sag >= 200 mV");
+	EQ(cpfix_ibat_ramp_diff(1, 1, 0, 0, 1, 800, 100, 2400), 2400, "P20 stands down after soft reset");
 }
 
 int main(void)
@@ -834,8 +805,8 @@ int main(void)
 	test_param_table();
 	test_hist();
 	test_ovp_guard();
+	test_pd_link_classifier();
 	test_fast_ramp_steps();
-	test_p16_and_reneg();
 	test_clamp_boundaries();
 	test_high_soc();
 	test_hysteresis();

@@ -145,15 +145,16 @@ static inline int cpfix_p11_tolerate(int on, int limit, int adapter_ret,
 #define CPFIX_PDR_LOST_MS 10000U	/* PE not ready this long before acting */
 #define CPFIX_PDR_WINDOW_MS 60000U	/* PE ready again within this: restored */
 #define CPFIX_PDR_GAP_MS 300000U	/* between two re-attaches, kept across detach */
-#define CPFIX_PDR_CAP 3			/* per connection at CPFIX_PDR_GAP_MS ... */
-#define CPFIX_PDR_SLOW_GAP_MS 1800000U	/* ... then one per 30 min */
+#define CPFIX_PDR_CAP 2			/* strict max re-attaches per physical connection */
+#define CPFIX_PDR_RELAPSE_MS 180000U	/* re-dropping within 3 min of restore locks out */
 
 enum cpfix_pdr_link { CP_PDR_GONE, CP_PDR_READY, CP_PDR_LOST };
 enum cpfix_pdr_action { CP_PDR_NONE, CP_PDR_REATTACH };
 
 struct cpfix_pdr {
 	int lost, pending, attempts, have_last;
-	unsigned int lost_since, pending_since, last_ms;	/* ms, wrapping */
+	int have_restored, locked;
+	unsigned int lost_since, pending_since, last_ms, restored_at;	/* ms, wrapping */
 	unsigned int last_restore_ms;	/* re-attach to PE ready, last success */
 	unsigned long reattaches, restored, not_restored;
 };
@@ -174,26 +175,42 @@ static inline enum cpfix_pdr_link cpfix_pdr_link(int attach, int pe_ready)
  */
 #define CPFIX_PDM_TUNE 3
 #define CPFIX_PDM_PD_APDO 4
+#define CPFIX_PE_SNK_START 28
+#define CPFIX_PE_SNK_DISC 29
 #define CPFIX_PE_SNK_WAIT_CAP 30
 #define CPFIX_PE_SNK_EVA_CAP 31
 #define CPFIX_PE_SNK_SEL_CAP 32
 #define CPFIX_PE_SNK_TRANS_SINK 33
 #define CPFIX_PE_SNK_READY 34
+#define CPFIX_PE_SNK_HRESET 35
+#define CPFIX_PE_SNK_TRANS_DFT 36
 #define CPFIX_PE_SNK_SEND_SRESET 39
 #define CPFIX_PE_SNK_SRESET 40
+#define CPFIX_PE_ERR_RECOVERY 140
+#define CPFIX_PE_ERR_RECOVERY1 141
 #define CPFIX_PE_SEND_SRESET_TX 145
 #define CPFIX_PE_RECV_SRESET_TX 146
 #define CPFIX_PE_SEND_SRESET_STANDBY 147
+#define CPFIX_PE_IDLE1 148
+#define CPFIX_PE_IDLE2 149
 
-#define CPFIX_HW_TX_DISCARD 8		/* pd_hw_msg_name[8] = "discard" */
-#define CPFIX_DISCARD_RESCUE_MAX 4	/* at most 4 TX_DISCARD rescues per 5 s */
-#define CPFIX_DISCARD_WINDOW_MS 5000U
-#define CPFIX_SRESET_RENEG_MS 1000U	/* P11c transient renegotiation grace window */
+#define CPFIX_PD_DEAD_DISC_MS 1500U	/* SNK_DISC / IDLE / ERR_RECOVERY unready -> DEAD */
+#define CPFIX_PD_DEAD_ANY_MS 4000U	/* any unready PE state persisted -> DEAD */
 
-struct cpfix_discard_hist {
-	unsigned int t[CPFIX_DISCARD_RESCUE_MAX];
-	int n;
-};
+enum cpfix_pd_link { CP_PD_UNKNOWN, CP_PD_LIVE, CP_PD_TRANSIENT, CP_PD_DEAD };
+
+/* Raw TCPM return codes from P11a that immediately prove the PD link is not usable. */
+static inline int cpfix_tcpm_is_fatal(int code)
+{
+	return code == -16 || code == 13 || code == 14 || code == 25;
+}
+
+static inline int cpfix_pe_is_dead_state(int pe_state)
+{
+	return pe_state == CPFIX_PE_SNK_DISC || pe_state == CPFIX_PE_ERR_RECOVERY ||
+	       pe_state == CPFIX_PE_ERR_RECOVERY1 || pe_state == CPFIX_PE_IDLE1 ||
+	       pe_state == CPFIX_PE_IDLE2;
+}
 
 /* The contract is in place now: attached sink, PE ready, PE in SNK_READY. */
 static inline int cpfix_pe_contract(int attach, int pe_ready, int pe_state)
@@ -223,47 +240,32 @@ static inline int cpfix_pe_renegotiating(int attach, int pe_state)
 }
 
 /*
- * P16: tcpc_alert_handlers runs TX_DISCARDED before RX_STATUS. During SNK_SRESET(40)
- * or SNK_SEND_SRESET(39), a charger retransmitting Soft_Reset or sending Source_Cap
- * causes MT6375 TX_DISCARD(8), which stock pd_process_event_com+0x31c escalates straight
- * to SNK_HRESET. Transitioning to SNK_WAIT_CAP(30) lets the queued RX frame be consumed
- * cleanly; silence still trips PD_TIMER_SINK_WAIT_CAP (~470 ms) -> vendor SNK_HRESET.
- * TX_FAILED(7) is never touched.
+ * Single source of truth for TCPC PD link liveness (shared by S6 startup_guard, P15,
+ * and the exhaustive FSM model checker). Never relies on vendor's stale pd_type==4.
  */
-static inline int cpfix_p16_rescue_discard(int on, int sreset_limit, int hw_msg, int pe_state,
-					   struct cpfix_discard_hist *h, unsigned int now_ms)
+static inline enum cpfix_pd_link
+cpfix_pd_link_classify(int have_tcpc, int attach, int pe_ready, int pd_conn,
+		       int pe_state, unsigned int unready_ms, int fatal_tcpm_seen)
 {
-	int i, kept = 0;
-
-	if (!on || sreset_limit <= 0 || hw_msg != CPFIX_HW_TX_DISCARD)
-		return 0;
-	if (pe_state != CPFIX_PE_SNK_SRESET && pe_state != CPFIX_PE_SNK_SEND_SRESET)
-		return 0;
-	for (i = 0; i < h->n; i++)
-		if (now_ms - h->t[i] < CPFIX_DISCARD_WINDOW_MS)
-			h->t[kept++] = h->t[i];
-	h->n = kept;
-	if (h->n >= CPFIX_DISCARD_RESCUE_MAX)
-		return 0;
-	h->t[h->n++] = now_ms;
-	return 1;
-}
-
-/*
- * P11c transient grace window: while PE is actively renegotiating after a soft reset,
- * suppress vendor HOLD (without clearing pd_soft_reset) for at most 1000 ms so both
- * pumps stay on across the brief SNK_WAIT_CAP -> SNK_READY transition.
- */
-static inline int cpfix_p11c_reneg_hold(int on, int limit, int flag, int pdm_state, int pd_type,
-					int renegotiating, int have_since, unsigned int since_ms,
-					unsigned int now_ms)
-{
-	if (!on || limit <= 0 || !flag || pdm_state != CPFIX_PDM_TUNE ||
-	    pd_type != CPFIX_PDM_PD_APDO || !renegotiating)
-		return 0;
-	if (!have_since)
-		return 1;
-	return now_ms - since_ms <= CPFIX_SRESET_RENEG_MS;
+	if (!have_tcpc)
+		return CP_PD_UNKNOWN;
+	if (attach != CPFIX_TYPEC_ATTACHED_SNK)
+		return CP_PD_DEAD;
+	if (pe_ready && pd_conn && !cpfix_pe_is_dead_state(pe_state) &&
+	    pe_state != CPFIX_PE_SNK_HRESET && pe_state != CPFIX_PE_SNK_TRANS_DFT)
+		return CP_PD_LIVE;
+	if (!pd_conn && cpfix_pe_is_dead_state(pe_state) &&
+	    (unready_ms >= CPFIX_PD_DEAD_DISC_MS || fatal_tcpm_seen))
+		return CP_PD_DEAD;
+	if (unready_ms >= CPFIX_PD_DEAD_ANY_MS)
+		return CP_PD_DEAD;
+	if (cpfix_pe_renegotiating(attach, pe_state) ||
+	    pe_state == CPFIX_PE_SNK_START ||
+	    pe_state == CPFIX_PE_SNK_HRESET ||
+	    pe_state == CPFIX_PE_SNK_TRANS_DFT ||
+	    pe_state == CPFIX_PE_SNK_DISC)
+		return CP_PD_TRANSIENT;
+	return CP_PD_DEAD;
 }
 
 /*
@@ -334,11 +336,15 @@ static inline void cpfix_pdr_new_connection(struct cpfix_pdr *s)
 	if (s->pending)
 		return;
 	s->attempts = 0;
+	s->locked = 0;
+	s->have_restored = 0;
 }
 
 /*
- * One poll. on = enable && pd_recovery; apdo_seen: the PDM saw pd_type 4 in this
- * connection; pumps_off: the latest PDM sample had both pumps disabled.
+ * One poll. on = enable && pd_recovery && !usb_data_host; apdo_seen: the PDM saw
+ * pd_type 4 in this connection; pumps_off: both pumps are off (or terminal EXIT settled).
+ * Strictly bounded: at most CPFIX_PDR_CAP re-attaches per connection, and locks out
+ * immediately if PD relapses within CPFIX_PDR_RELAPSE_MS of a restoration.
  */
 static inline enum cpfix_pdr_action
 cpfix_pdr_step(struct cpfix_pdr *s, int on, int apdo_seen, enum cpfix_pdr_link link,
@@ -348,6 +354,8 @@ cpfix_pdr_step(struct cpfix_pdr *s, int on, int apdo_seen, enum cpfix_pdr_link l
 		s->pending = 0;
 		s->restored++;
 		s->last_restore_ms = now_ms - s->pending_since;
+		s->have_restored = 1;
+		s->restored_at = now_ms;
 	} else if (s->pending && now_ms - s->pending_since >= CPFIX_PDR_WINDOW_MS) {
 		s->pending = 0;
 		s->not_restored++;
@@ -359,12 +367,13 @@ cpfix_pdr_step(struct cpfix_pdr *s, int on, int apdo_seen, enum cpfix_pdr_link l
 	if (!s->lost) {
 		s->lost = 1;
 		s->lost_since = now_ms;
+		if (s->have_restored && now_ms - s->restored_at < CPFIX_PDR_RELAPSE_MS)
+			s->locked = 1;
 	}
-	if (!on || !apdo_seen || !pumps_off || s->pending ||
-	    now_ms - s->lost_since < CPFIX_PDR_LOST_MS)
+	if (!on || !apdo_seen || !pumps_off || s->pending || s->locked ||
+	    s->attempts >= CPFIX_PDR_CAP || now_ms - s->lost_since < CPFIX_PDR_LOST_MS)
 		return CP_PDR_NONE;
-	if (s->have_last && now_ms - s->last_ms <
-	    (s->attempts < CPFIX_PDR_CAP ? CPFIX_PDR_GAP_MS : CPFIX_PDR_SLOW_GAP_MS))
+	if (s->have_last && now_ms - s->last_ms < CPFIX_PDR_GAP_MS)
 		return CP_PDR_NONE;
 	s->attempts++;
 	s->have_last = 1;
@@ -406,8 +415,10 @@ cpfix_pdr_step(struct cpfix_pdr *s, int on, int apdo_seen, enum cpfix_pdr_link l
 #define CPFIX_SL_V_MARGIN_MV 100
 #define CPFIX_SL_I_MARGIN_MA 100
 #define CPFIX_SL_DROP_MA 100		/* IBUS this far below the plateau: release */
-#define CPFIX_SL_PROBE_MS 60000U	/* held this long: let the vendor's step through */
+#define CPFIX_SL_PROBE_MS 60000U	/* held this long: let a bounded probe step through */
 #define CPFIX_SL_PROBE_RISE_MV 100	/* probe judged once this much of it is visible */
+#define CPFIX_SL_PROBE_STEP_MV 60	/* max single-step jump when probing out of HOLD */
+#define CPFIX_SL_SRESET_BACKOFF_MV 40	/* ceiling below a voltage that triggered a soft reset */
 #define CPFIX_SL_TRACK_MA 300		/* request <= session IBUS high + this (PPS CL accuracy 150 + noise) */
 #define CPFIX_SL_TRACK_FLOOR_MA 1500	/* ... and never below this (TUNE starts near 0.75 A) */
 #define CPFIX_SL_START_MA 2000		/* INIT_VBUS safe startup cap while charge pumps are off */
@@ -426,6 +437,7 @@ struct cpfix_sl {
 	int gap, hold_mv, plateau;		/* HOLD / PROBE */
 	unsigned int since;			/* HOLD start, ms (wrapping) */
 	int top;				/* highest IBUS of this TUNE session */
+	int sreset_ceil_mv;			/* per-connection ceiling after a P11b soft reset */
 	unsigned long holds, probes, rehold, drops, tracked;
 };
 
@@ -435,11 +447,26 @@ static inline void cpfix_sl_reset(struct cpfix_sl *s)
 	s->n = 0;
 }
 
-/* S6 outside TUNE, S14 detach, a new contract: the next TUNE tracks from scratch. */
+/* S6 outside TUNE: next TUNE tracks fresh while keeping per-connection sreset_ceil_mv. */
 static inline void cpfix_sl_new_session(struct cpfix_sl *s)
 {
 	cpfix_sl_reset(s);
 	s->top = 0;
+}
+
+/* S14 detach: new physical charger starts with no soft-reset voltage ceiling. */
+static inline void cpfix_sl_new_connection(struct cpfix_sl *s)
+{
+	cpfix_sl_new_session(s);
+	s->sreset_ceil_mv = 0;
+}
+
+static inline void cpfix_sl_record_sreset(struct cpfix_sl *s, int mv)
+{
+	int ceil = mv - CPFIX_SL_SRESET_BACKOFF_MV;
+
+	if (ceil > 3600 && (!s->sreset_ceil_mv || ceil < s->sreset_ceil_mv))
+		s->sreset_ceil_mv = ceil;
 }
 
 static inline int cpfix_max(int a, int b)
@@ -497,6 +524,12 @@ static inline void cpfix_sl_held(struct cpfix_sl *s, int req, int ma, int vbus, 
  *   HOLD/PROBE -> FREE  IBUS CPFIX_SL_DROP_MA below the plateau
  * Outside HOLD the current is tracked (cpfix_sl_track); in HOLD it is plateau + margin.
  */
+static inline void cpfix_sl_apply_ceil(const struct cpfix_sl *s, int *out_mv)
+{
+	if (s->sreset_ceil_mv > 0 && *out_mv > s->sreset_ceil_mv)
+		*out_mv = s->sreset_ceil_mv;
+}
+
 static inline void cpfix_sl_step(struct cpfix_sl *s, int on, int req, int ma, int last,
 				 int vbus, int ibus, unsigned int now_ms, int *out_mv, int *out_ma)
 {
@@ -508,51 +541,55 @@ static inline void cpfix_sl_step(struct cpfix_sl *s, int on, int req, int ma, in
 	}
 	if (ibus > 0 && ibus <= CPFIX_SL_IBUS_SANE_MA)	/* an ADC error never moves the cap */
 		s->top = cpfix_max(s->top, ibus);
-	*out_ma = cpfix_sl_track(s, ma);
-	if (*out_ma != ma)
-		s->tracked++;
 	if (s->mode != CP_SL_FREE && ibus < s->plateau - CPFIX_SL_DROP_MA) {
 		s->drops++;			/* less delivered than held for: give it back */
 		cpfix_sl_reset(s);
-		return;
+		goto track_out;
 	}
 	if (s->mode == CP_SL_HOLD) {
 		if (now_ms - s->since < CPFIX_SL_PROBE_MS) {
 			cpfix_sl_held(s, req, ma, vbus, ibus, out_mv, out_ma);
+			cpfix_sl_apply_ceil(s, out_mv);
 			return;
 		}
 		s->probes++;
 		s->mode = CP_SL_PROBE;
 		cpfix_sl_mark(s, last, vbus, ibus);
-		return;				/* the vendor's voltage goes out */
+		if (last > 0)
+			*out_mv = cpfix_min(req, last + CPFIX_SL_PROBE_STEP_MV);
+		goto track_out;
 	}
 	if (s->mode == CP_SL_PROBE) {
 		if (req <= last || cpfix_sl_followed(s, last, vbus, ibus)) {
 			cpfix_sl_reset(s);
-			return;
+			goto track_out;
 		}
 		s->n++;
-		if (last - s->req0 < CPFIX_SL_PROBE_RISE_MV && s->n < CPFIX_SL_STEPS)
-			return;
+		if (last - s->req0 < CPFIX_SL_PROBE_RISE_MV && s->n < CPFIX_SL_STEPS) {
+			if (last > 0)
+				*out_mv = cpfix_min(req, last + CPFIX_SL_PROBE_STEP_MV);
+			goto track_out;
+		}
 		s->rehold++;
 		s->mode = CP_SL_HOLD;
 		s->since = now_ms;
 		cpfix_sl_held(s, req, ma, vbus, ibus, out_mv, out_ma);
+		cpfix_sl_apply_ceil(s, out_mv);
 		return;
 	}
 	if (req <= last) {			/* not an up-step: no streak */
 		s->n = 0;
-		return;
+		goto track_out;
 	}
 	if (!s->n || cpfix_sl_followed(s, last, vbus, ibus)) {
 		cpfix_sl_mark(s, last, vbus, ibus);
-		return;
+		goto track_out;
 	}
 	s->n++;
 	s->peak = cpfix_max(s->peak, ibus);
 	if (s->n < CPFIX_SL_STEPS || last - s->req0 < CPFIX_SL_RISE_MV ||
 	    (vbus - s->vbus0) * 4 >= last - s->req0)
-		return;
+		goto track_out;
 	s->mode = CP_SL_HOLD;
 	s->holds++;
 	s->since = now_ms;
@@ -560,6 +597,13 @@ static inline void cpfix_sl_step(struct cpfix_sl *s, int on, int req, int ma, in
 	s->plateau = s->peak;
 	s->hold_mv = cpfix_max(s->req0, vbus + s->gap) + CPFIX_SL_V_MARGIN_MV;
 	cpfix_sl_held(s, req, ma, vbus, ibus, out_mv, out_ma);
+	cpfix_sl_apply_ceil(s, out_mv);
+	return;
+track_out:
+	*out_ma = cpfix_sl_track(s, ma);
+	if (*out_ma != ma)
+		s->tracked++;
+	cpfix_sl_apply_ceil(s, out_mv);
 }
 
 static inline int cpfix_clamp(int v, int lo, int hi)
@@ -678,40 +722,49 @@ static inline int cpfix_cv_step_diff(int on, int diff_mv, int hold_mv)
 }
 
 /*
- * P19/P20: high-voltage and low-FCC ramp acceleration when fast_ramp=1.
- * Stock drops vbatt_step to 1 once vbatt > vbat_limit - 200 mV (4240 mV at 4440 mV FV)
- * and drops ibatt_step to 1 whenever (target_fcc - gap) - (-ibatt) <= 4000 mA — which on
- * <=4 A FCC budgets locks final_step=1 for the entire ramp, and P3 +-1 damping skips
- * every second +1 tick (~+8 mV/s, 60-100 s ramp).
+ * P19/P20: bounded high-voltage and low-FCC ramp acceleration when fast_ramp=1.
+ * Stock drops vbatt_step to 1 once vbatt > vbat_limit - 200 mV and drops ibatt_step
+ * to 1 whenever (target_fcc - gap) - (-ibatt) <= 4000 mA, and P3 +-1 damping skips
+ * every second +1 tick (~+8 mV/s).
  *
- * Neither helper raises fv_ceiling_mv, alters P13 cv_hold_mv, touches <=0/downward steps,
- * or boosts in 1:1 bypass mode or while source_limit sees a stalled/held adapter.
+ * Boosts are strictly capped at step=2 (+40 mV/tick, undamped = 4x faster than damped +1)
+ * and NEVER boost to step=5 (+100 mV). Both stand down once IBUS >= 1500 mA, VBUS sag
+ * >= 200 mV, a P11 soft reset occurred in this connection, source_limit is held/probing,
+ * or the pump is in bypass / unknown mode / single-master.
  */
 #define CPFIX_RAMP_VBAT_FAST2_MV 70
-#define CPFIX_RAMP_VBAT_FAST5_SPAN_MV 100	/* step=5 when diff > floor + 100 (170 mV default) */
 #define CPFIX_RAMP_IBAT_FAST2_MA 500
-#define CPFIX_RAMP_IBAT_FAST5_MA 2000
+#define CPFIX_RAMP_MAX_IBUS_MA 1500
+#define CPFIX_RAMP_MAX_SAG_MV 200
 
-static inline int cpfix_vbat_ramp_diff(int on, int fast_ramp, int bypass, int sl_stalled,
+static inline int cpfix_ramp_allow(int on, int fast_ramp, int unsafe, int sl_stalled,
+				   int sreset_seen, int total_ibus, int vbus_sag_mv)
+{
+	return on && fast_ramp && !unsafe && !sl_stalled && !sreset_seen &&
+	       total_ibus >= 0 && total_ibus < CPFIX_RAMP_MAX_IBUS_MA &&
+	       vbus_sag_mv < CPFIX_RAMP_MAX_SAG_MV;
+}
+
+static inline int cpfix_vbat_ramp_diff(int on, int fast_ramp, int unsafe, int sl_stalled,
+				       int sreset_seen, int total_ibus, int vbus_sag_mv,
 				       int diff_mv, int cv_hold_mv)
 {
 	int floor_mv = cv_hold_mv > CPFIX_RAMP_VBAT_FAST2_MV
 			? cv_hold_mv : CPFIX_RAMP_VBAT_FAST2_MV;
 
-	if (!on || !fast_ramp || bypass || sl_stalled || diff_mv <= floor_mv)
+	if (!cpfix_ramp_allow(on, fast_ramp, unsafe, sl_stalled, sreset_seen,
+			      total_ibus, vbus_sag_mv) || diff_mv <= floor_mv)
 		return diff_mv;
-	if (diff_mv > floor_mv + CPFIX_RAMP_VBAT_FAST5_SPAN_MV)
-		return diff_mv > 400 ? diff_mv : 401;
 	return diff_mv > 200 ? diff_mv : 201;
 }
 
-static inline int cpfix_ibat_ramp_diff(int on, int fast_ramp, int bypass, int sl_stalled,
+static inline int cpfix_ibat_ramp_diff(int on, int fast_ramp, int unsafe, int sl_stalled,
+				       int sreset_seen, int total_ibus, int vbus_sag_mv,
 				       int diff_ma)
 {
-	if (!on || !fast_ramp || bypass || sl_stalled || diff_ma <= CPFIX_RAMP_IBAT_FAST2_MA)
+	if (!cpfix_ramp_allow(on, fast_ramp, unsafe, sl_stalled, sreset_seen,
+			      total_ibus, vbus_sag_mv) || diff_ma <= CPFIX_RAMP_IBAT_FAST2_MA)
 		return diff_ma;
-	if (diff_ma > CPFIX_RAMP_IBAT_FAST5_MA)
-		return diff_ma > 6000 ? diff_ma : 6001;
 	return diff_ma > 4000 ? diff_ma : 4001;
 }
 

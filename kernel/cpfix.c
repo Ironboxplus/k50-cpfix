@@ -325,9 +325,13 @@ static int cpfix_pre_p10(struct kprobe *p, struct pt_regs *regs)
 }
 
 static atomic_t cpfix_sl_stalled = ATOMIC_INIT(0);
+static atomic_t cpfix_session_sresets = ATOMIC_INIT(0);
+static int cpfix_p11a_last_code(void);
 static void cpfix_ovp_forget(void);
 static void cpfix_sreset_forget(void);
 static void cpfix_sl_forget(void);
+static void cpfix_sl_forget_conn(void);
+static void cpfix_sl_record_sreset_mv(int mv);
 static void cpfix_hist_pdm(unsigned long base);
 #include "cpfix_startup_hooks.h"
 #include "cpfix_ovp_hooks.h"
@@ -362,15 +366,6 @@ static void cpfix_ovp_attach(void)
 	for (i = 0; i < ARRAY_SIZE(cpfix_points); i++)
 		if (!strcmp(cpfix_points[i].id, "P15"))
 			cpfix_ovp_start(&cpfix_points[i]);
-}
-
-static void cpfix_p16_attach(void)
-{
-	unsigned int i;
-
-	for (i = 0; i < ARRAY_SIZE(cpfix_points); i++)
-		if (!strcmp(cpfix_points[i].id, "P16"))
-			cpfix_p16_start(&cpfix_points[i]);
 }
 
 static void cpfix_unregister_all(void)
@@ -503,9 +498,6 @@ static ssize_t patches_show(struct kobject *kobj, struct kobj_attribute *attr, c
 		if ((pt->handler == cpfix_pre_p11_tune_failed ||
 		     pt->handler == cpfix_pre_p11c_flag_hold) && READ_ONCE(cp_enable) &&
 		    !READ_ONCE(cp_sreset_limit))
-			point_state = "observe";
-		if (pt->handler == cpfix_pre_p16_sreset_discard && READ_ONCE(cp_enable) &&
-		    (!READ_ONCE(cp_sreset_limit) || !READ_ONCE(cpfix_p16_ready)))
 			point_state = "observe";
 		if (pt->handler == cpfix_pre_p17_single_master && READ_ONCE(cp_enable) &&
 		    !READ_ONCE(cp_startup_guard))
@@ -647,8 +639,17 @@ static int __init cpfix_init(void)
 	queue_delayed_work(system_power_efficient_wq, &cpfix_work, 0);	/* the init kick */
 	mutex_unlock(&cpfix_lock);
 
+	/* Acquire type_c_port0 synchronously before arming so S6/P11c/P15 see live PD
+	 * state from the very first cycle; cpfix_pdr_poll retries if not yet probed. */
+	if (!READ_ONCE(cpfix_tcpc)) {
+		struct tcpc_device *t = tcpc_dev_get_by_name(CPFIX_TCPC_NAME);
+
+		if (t) {
+			WRITE_ONCE(cpfix_tcpc, t);
+			pr_info("pd_recovery: %s found\n", CPFIX_TCPC_NAME);
+		}
+	}
 	cpfix_ovp_attach();
-	cpfix_p16_attach();
 	WRITE_ONCE(cpfix_armed, true);
 	cpfix_rx_attach();
 	pr_info("%s armed, %zu patch points, enable=%d\n", CPFIX_VERSION,
